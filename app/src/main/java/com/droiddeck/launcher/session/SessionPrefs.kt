@@ -229,6 +229,12 @@ object SessionPrefs {
         prefs(context).edit().putBoolean("ownVolume", on).apply()
     }
 
+    fun gameVolume(context: Context): Int = prefs(context).getInt("gameVolume", -1)
+
+    fun setGameVolume(context: Context, level: Int) {
+        prefs(context).edit().putInt("gameVolume", level).apply()
+    }
+
     fun setAndroidTextFieldKeyboard(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean("androidTextFieldKeyboard", on).apply()
     }

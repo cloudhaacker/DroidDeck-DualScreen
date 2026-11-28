@@ -3377,10 +3377,48 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
     }
 
 
+    private var gameVolumeView: android.widget.TextView? = null
+    private val hideGameVolume = Runnable { gameVolumeView?.visibility = android.view.View.GONE }
+
+    private fun showGameVolume(level: Int, maximum: Int, muted: Boolean) {
+        val view = gameVolumeView ?: android.widget.TextView(this).also { v ->
+            v.setTextColor(android.graphics.Color.WHITE)
+            v.textSize = 18f
+            v.typeface = android.graphics.Typeface.MONOSPACE
+            val pad = (12 * resources.displayMetrics.density).toInt()
+            v.setPadding(pad * 2, pad, pad * 2, pad)
+            v.background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0xCC000000.toInt()); cornerRadius = pad.toFloat()
+            }
+            (window.decorView as android.view.ViewGroup).addView(v, android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL).apply { topMargin = pad * 3 })
+            gameVolumeView = v
+        }
+        val filled = if (muted) 0 else level
+        view.text = (if (muted) "Muted  " else "Volume ") + "\u2588".repeat(filled) + "\u2591".repeat((maximum - filled).coerceAtLeast(0)) +
+            (if (muted) "" else "  $level")
+        view.visibility = android.view.View.VISIBLE
+        view.bringToFront()
+        view.removeCallbacks(hideGameVolume)
+        view.postDelayed(hideGameVolume, 1500)
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (com.droiddeck.launcher.ui.AgentPet.handleBack(this, event)) return true
         when (event.keyCode) {
             KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE -> {
+                if (SessionState.running && !ended && !pipUi && com.droiddeck.launcher.input.OwnVolumeKeys.active(this) &&
+                    com.droiddeck.launcher.input.OwnVolumeKeys.onKey(this, event) { level, maximum, muted -> showGameVolume(level, maximum, muted) }) {
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        val am = getSystemService(android.media.AudioManager::class.java)
+                        window.decorView.postDelayed({
+                            Log.i(TAG, "own volume check: Android media volume ${am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)}/" +
+                                "${am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)} 300 ms after the key")
+                        }, 300)
+                    }
+                    return true
+                }
                 val steamVolume =
                     SessionState.mode == SessionService.MODE_STEAM && SessionState.running &&
                     SessionState.firstFrameSeen && !SessionState.suspended && !ended &&

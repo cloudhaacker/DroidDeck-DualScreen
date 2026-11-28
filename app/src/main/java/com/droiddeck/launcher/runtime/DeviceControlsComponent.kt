@@ -81,15 +81,19 @@ class DeviceControlsComponent(context: Context, root: File, private val activity
     private fun publishVolume() {
         try {
             directory.mkdirs()
-            val level = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-            val maximum = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-            val muted = audio.isStreamMute(AudioManager.STREAM_MUSIC)
+            val own = com.droiddeck.launcher.input.OwnVolumeKeys
+            val takeover = own.active(context)
+            if (takeover) own.ensureLevel(context)
+            val level = if (takeover) own.level else audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val maximum = if (takeover) own.maximum else audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val muted = if (takeover) own.muted else audio.isStreamMute(AudioManager.STREAM_MUSIC)
             val gain = ownGain(level, maximum, muted)
             val state = "$level $maximum ${if (muted) 1 else 0}" + (gain?.let { " " + String.format(java.util.Locale.US, "%.6f", it) } ?: "")
             if (state != lastVolumeState) {
                 lastVolumeState = state
                 Log.i(TAG, "volume: Android media volume $level/$maximum muted=$muted" +
-                    (gain?.let { ", DroidDeck applies gain $it itself" } ?: "") + ", published to Linux")
+                    (gain?.let { ", DroidDeck applies gain $it itself" } ?: "") +
+                    (if (takeover) " (DroidDeck game volume, keys taken)" else "") + ", published to Linux")
             }
             write("volume.state", "$state\n")
         } catch (e: Exception) {
@@ -123,6 +127,7 @@ class DeviceControlsComponent(context: Context, root: File, private val activity
             }
             running = true
             permissionNotified = false
+            com.droiddeck.launcher.input.OwnVolumeKeys.listener = { handler.post { if (running) publishVolume() } }
             context.contentResolver.registerContentObserver(Settings.System.CONTENT_URI, true, observer)
             requests.startWatching()
             val volumeFilter = IntentFilter().apply {
@@ -140,6 +145,7 @@ class DeviceControlsComponent(context: Context, root: File, private val activity
         handler.post {
             running = false
             handler.removeCallbacks(refresh)
+            com.droiddeck.launcher.input.OwnVolumeKeys.listener = null
             requests.stopWatching()
             try { context.unregisterReceiver(volumeSteps) } catch (e: IllegalArgumentException) { }
             context.contentResolver.unregisterContentObserver(observer)
