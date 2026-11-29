@@ -172,6 +172,8 @@ object MapFeed {
     class Chest(val x: Float, val y: Float, val opened: Boolean)
     @Volatile var chestSheet: String? = null
     @Volatile var chests: List<Chest> = emptyList()
+    /** Chest marker style: false draws the bare chest, true puts it in a navy shop-style tile (for the coming map options). */
+    @Volatile var chestBadge: Boolean = false
 
     fun storeChests(text: String) {
         val lines = text.lines()

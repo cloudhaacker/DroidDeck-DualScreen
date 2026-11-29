@@ -201,15 +201,12 @@ internal class SessionMapView(context: Context) : View(context) {
 
     private fun drawChests(canvas: Canvas, sheet: String, cx: Float, cy: Float, scale: Float) {
         if (MapFeed.chestSheet != sheet) return
+        val size = dp(if (MapFeed.chestBadge) 24 else 26).toFloat()
         for (chest in MapFeed.chests) {
-            val mark = MapFeed.mark(if (chest.opened) 4 else 3) ?: continue
             val px = (chest.x - cx) * scale + width / 2f
             val py = (chest.y - cy) * scale + height / 2f
-            val w = dp(24).toFloat()
-            val h = w * mark.height / mark.width
-            if (px < -w || px > width + w || py < -h || py > height + h) continue
-            tileRect.set(px - w / 2f, py - h / 2f, px + w / 2f, py + h / 2f)
-            canvas.drawBitmap(mark, null, tileRect, bitmapPaint)
+            if (px < -size || px > width + size || py < -size || py > height + size) continue
+            ChestIcon.draw(canvas, px, py, size, chest.opened, MapFeed.chestBadge)
         }
     }
 
