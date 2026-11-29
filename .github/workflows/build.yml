@@ -677,6 +677,21 @@ jobs:
           if-no-files-found: ignore
           overwrite: true
 
+      # Robolectric downloads one large Android jar per SDK level the tests use from Maven Central at test time, outside
+      # Gradle's cache. Maven Central answers runners with HTTP 429 when they fetch too much, which fails whole test classes.
+      - name: Robolectric jars cache key
+        id: robolectric-key
+        run: |
+          version=$(grep -oE "org.robolectric:robolectric:[0-9.]+" app/build.gradle | cut -d: -f3)
+          echo "key=robolectric-$version" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Robolectric jars
+        id: robolectric-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ steps.robolectric-key.outputs.key }}
+
       - name: Unit tests
         id: unit-tests
         env:
@@ -685,7 +700,23 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p app/build
-          ./gradlew testReleaseUnitTest --console=plain --info --stacktrace -Drobolectric.logging=stderr -PndkVersion="$NDK_VERSION" 2>&1 | tee app/build/unit-tests.log
+          run_tests() {
+            ./gradlew testReleaseUnitTest --console=plain --info --stacktrace -Drobolectric.logging=stderr -PndkVersion="$NDK_VERSION" 2>&1 | tee "$1"
+          }
+          if run_tests app/build/unit-tests.log; then exit 0; fi
+          # A second try fetches only the jars the first one missed; real test failures fail again.
+          if ! grep -q "Failed to fetch maven artifact" app/build/unit-tests.log; then exit 1; fi
+          echo "::warning::Robolectric could not download some Android jars (Maven Central rate limit); trying the tests once more"
+          mv app/build/unit-tests.log app/build/unit-tests-first-try.log
+          sleep 60
+          run_tests app/build/unit-tests.log
+
+      - name: Save Robolectric jars
+        if: always() && steps.robolectric-cache.outputs.cache-hit != 'true' && steps.unit-tests.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ steps.robolectric-key.outputs.key }}
 
       - name: List failed unit tests
         if: always() && steps.unit-tests.outcome == 'failure'
