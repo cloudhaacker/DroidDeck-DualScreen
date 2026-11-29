@@ -41,32 +41,46 @@ object MapFeed {
     @Volatile var cursor: Bitmap? = null
     /** Zoom of the live map relative to its start view; kept for the session. */
     @Volatile var liveZoom: Float = 1f
+    // Full-size tiles for close views (a few at a time), plus a quarter-size copy of every tile (about 5 MB for all 42) for
+    // zoomed-out views and as a stand-in while a full tile decodes, so a tile is never drawn as an empty square once known.
     private val tiles = android.util.LruCache<Int, Bitmap>(12)
+    private val smallTiles = java.util.concurrent.ConcurrentHashMap<Int, Bitmap>()
     private val loading = java.util.Collections.synchronizedSet(HashSet<Int>())
     private val decoder = Executors.newSingleThreadExecutor { task -> Thread(task, "live-map-tiles").apply { isDaemon = true } }
     const val TILE_COLUMNS = 7
     const val TILE_ROWS = 6
     const val TILE_W = 1024f
     const val TILE_H = 896f
+    private const val SMALL = 1000
 
     fun tileFile(index: Int): java.io.File? = liveDir?.let { java.io.File(it, "field/$index.jpg") }
     private fun cursorFile(): java.io.File? = liveDir?.let { java.io.File(it, "field/cursor.png") }
 
-    /** A field tile if it is decoded already; otherwise starts decoding it from the device and returns null. */
-    fun tile(index: Int): Bitmap? {
-        tiles.get(index)?.let { return it }
-        val file = tileFile(index) ?: return null
-        if (!file.exists() || !loading.add(index)) return null
+    /** The best decoded picture of a field tile: full size when [full] is asked for and ready, else the small copy; starts decoding what is missing. */
+    fun tile(index: Int, full: Boolean): Bitmap? {
+        if (full) tiles.get(index)?.let { return it }
+        val small = smallTiles[index]
+        if (small == null) decode(index, small = true)
+        else if (full) decode(index, small = false)
+        return small
+    }
+
+    private fun decode(index: Int, small: Boolean) {
+        val file = tileFile(index) ?: return
+        val key = if (small) index + SMALL else index
+        if (!file.exists() || !loading.add(key)) return
         decoder.execute {
             try {
-                val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
-                BitmapFactory.decodeFile(file.path, options)?.let { tiles.put(index, it) }
+                val options = BitmapFactory.Options().apply {
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                    if (small) inSampleSize = 4
+                }
+                BitmapFactory.decodeFile(file.path, options)?.let { if (small) smallTiles[index] = it else tiles.put(index, it) }
             } finally {
-                loading.remove(index)
+                loading.remove(key)
                 onChange?.invoke()
             }
         }
-        return null
     }
 
     fun storeTile(index: Int, jpeg: ByteArray) {
@@ -74,6 +88,7 @@ object MapFeed {
         file.parentFile?.mkdirs()
         file.writeBytes(jpeg)
         tiles.remove(index)
+        smallTiles.remove(index)
     }
 
     fun loadCursor(): Bitmap? {

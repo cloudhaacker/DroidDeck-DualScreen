@@ -134,6 +134,7 @@ internal class SessionMapView(context: Context) : View(context) {
     private var panY = 0f
     private var shownX = Float.NaN
     private var shownY = 0f
+    private var shownFacing = Float.NaN
     private var lastFrame = 0L
     private val tileRect = RectF()
     private val seaPaint = Paint().apply { color = Color.rgb(46, 74, 66) }
@@ -143,8 +144,8 @@ internal class SessionMapView(context: Context) : View(context) {
 
     private fun live(): Boolean = MapFeed.liveMap && MapFeed.liveAreaView && MapFeed.liveField && MapFeed.connected
 
-    // Screen pixels per sheet pixel: the start view shows about 1100 sheet pixels (a little more than one tile) across.
-    private fun liveScale(): Float = width / 1100f * MapFeed.liveZoom
+    // Screen pixels per sheet pixel: the start view shows about 700 sheet pixels (two thirds of a tile) across.
+    private fun liveScale(): Float = width / 700f * MapFeed.liveZoom
 
     private fun drawLive(canvas: Canvas) {
         val now = android.os.SystemClock.uptimeMillis()
@@ -160,6 +161,9 @@ internal class SessionMapView(context: Context) : View(context) {
             shownX += (tx - shownX) * k
             shownY += (ty - shownY) * k
         }
+        // Turn the arrow the short way round, eased like the movement, instead of snapping between the mod's updates.
+        val turn = ((MapFeed.heroFacing - shownFacing) % 360f + 540f) % 360f - 180f
+        shownFacing = if (shownFacing.isNaN()) MapFeed.heroFacing else shownFacing + turn * (dt * 12f).coerceAtMost(1f)
         val scale = liveScale()
         val cx = shownX + panX
         val cy = shownY + panY
@@ -170,7 +174,8 @@ internal class SessionMapView(context: Context) : View(context) {
                 val top = (row * MapFeed.TILE_H - cy) * scale + height / 2f
                 tileRect.set(left, top, left + MapFeed.TILE_W * scale, top + MapFeed.TILE_H * scale)
                 if (tileRect.right < 0f || tileRect.left > width || tileRect.bottom < 0f || tileRect.top > height) continue
-                val bitmap = MapFeed.tile(row * MapFeed.TILE_COLUMNS + col)
+                // Quarter-size copies are enough once a tile is under about 400 pixels wide on screen.
+                val bitmap = MapFeed.tile(row * MapFeed.TILE_COLUMNS + col, full = MapFeed.TILE_W * scale > 400f)
                 if (bitmap != null) canvas.drawBitmap(bitmap, null, tileRect, bitmapPaint)
                 else canvas.drawRect(tileRect, missingPaint)
             }
@@ -179,10 +184,10 @@ internal class SessionMapView(context: Context) : View(context) {
         val sy = (shownY - cy) * scale + height / 2f
         canvas.save()
         // The game turns its arrow by Euler z = facing (counter-clockwise with y up); the canvas turns clockwise with y down.
-        canvas.rotate(-MapFeed.heroFacing, sx, sy)
+        canvas.rotate(-shownFacing, sx, sy)
         val cursor = MapFeed.loadCursor()
         if (cursor != null) {
-            val w = dp(30).toFloat()
+            val w = dp(40).toFloat()
             val h = w * cursor.height / cursor.width
             tileRect.set(sx - w / 2f, sy - h, sx + w / 2f, sy)
             canvas.drawBitmap(cursor, null, tileRect, bitmapPaint)
@@ -196,7 +201,7 @@ internal class SessionMapView(context: Context) : View(context) {
             canvas.drawPath(arrowPath, arrowPaint)
         }
         canvas.restore()
-        if (Math.abs(tx - shownX) > 0.3f || Math.abs(ty - shownY) > 0.3f) postInvalidateOnAnimation() else lastFrame = 0L
+        if (Math.abs(tx - shownX) > 0.3f || Math.abs(ty - shownY) > 0.3f || Math.abs(turn) > 0.5f) postInvalidateOnAnimation() else lastFrame = 0L
     }
 
     private fun drawIdle(canvas: Canvas) {
