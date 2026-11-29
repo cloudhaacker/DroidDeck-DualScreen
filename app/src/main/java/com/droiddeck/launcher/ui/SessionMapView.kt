@@ -186,16 +186,31 @@ internal class SessionMapView(context: Context) : View(context) {
         if (town != null) {
             drawTown(canvas, town, cx, cy, scale)
         } else drawField(canvas, cx, cy, scale)
+        drawChests(canvas, town ?: "field", cx, cy, scale)
         val sx = (shownX - cx) * scale + width / 2f
         val sy = (shownY - cy) * scale + height / 2f
         val star = if (town != null && MapFeed.heroStar) MapFeed.mark(2) else null
         if (star != null) {
-            val w = dp(28).toFloat()
+            val w = dp(44).toFloat()
             val h = w * star.height / star.width
             tileRect.set(sx - w / 2f, sy - h / 2f, sx + w / 2f, sy + h / 2f)
             canvas.drawBitmap(star, null, tileRect, bitmapPaint)
         } else drawArrow(canvas, sx, sy)
         if (Math.abs(tx - shownX) > 0.3f || Math.abs(ty - shownY) > 0.3f || Math.abs(turn) > 0.5f) postInvalidateOnAnimation() else lastFrame = 0L
+    }
+
+    private fun drawChests(canvas: Canvas, sheet: String, cx: Float, cy: Float, scale: Float) {
+        if (MapFeed.chestSheet != sheet) return
+        for (chest in MapFeed.chests) {
+            val mark = MapFeed.mark(if (chest.opened) 4 else 3) ?: continue
+            val px = (chest.x - cx) * scale + width / 2f
+            val py = (chest.y - cy) * scale + height / 2f
+            val w = dp(24).toFloat()
+            val h = w * mark.height / mark.width
+            if (px < -w || px > width + w || py < -h || py > height + h) continue
+            tileRect.set(px - w / 2f, py - h / 2f, px + w / 2f, py + h / 2f)
+            canvas.drawBitmap(mark, null, tileRect, bitmapPaint)
+        }
     }
 
     private fun drawTown(canvas: Canvas, town: String, cx: Float, cy: Float, scale: Float) {

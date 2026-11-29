@@ -148,12 +148,12 @@ object MapFeed {
     class Place(val mapNo: Int, val kind: Int, val x: Float, val y: Float)
     @Volatile var places: List<Place> = emptyList()
     @Volatile var seen: Set<Int> = emptySet()
-    /** Marks: 0 town dot, 1 dungeon dot, 2 the star the game shows instead of the arrow inside buildings. */
-    private val marks = arrayOfNulls<Bitmap>(3)
+    /** Marks: 0 town dot, 1 dungeon dot, 2 the star the game shows instead of the arrow inside buildings, 3 closed chest, 4 opened chest. */
+    private val marks = arrayOfNulls<Bitmap>(5)
     private fun markFile(kind: Int): java.io.File? = liveDir?.let { java.io.File(it, "field/mark$kind.png") }
 
     fun mark(kind: Int): Bitmap? {
-        if (kind !in 0..2) return null
+        if (kind !in 0..4) return null
         marks[kind]?.let { return it }
         val file = markFile(kind) ?: return null
         if (!file.exists()) return null
@@ -161,11 +161,26 @@ object MapFeed {
     }
 
     fun storeMark(kind: Int, png: ByteArray) {
-        if (kind !in 0..2) return
+        if (kind !in 0..4) return
         val file = markFile(kind) ?: return
         file.parentFile?.mkdirs()
         file.writeBytes(png)
         marks[kind] = BitmapFactory.decodeByteArray(png, 0, png.size)
+    }
+
+    /** Chest markers from the game's chest option: the sheet they belong to ("field" or a town art name) and x, y, opened. */
+    class Chest(val x: Float, val y: Float, val opened: Boolean)
+    @Volatile var chestSheet: String? = null
+    @Volatile var chests: List<Chest> = emptyList()
+
+    fun storeChests(text: String) {
+        val lines = text.lines()
+        chests = lines.drop(1).mapNotNull { line ->
+            val p = line.trim().split(' ')
+            val x = p.getOrNull(0)?.toFloatOrNull(); val y = p.getOrNull(1)?.toFloatOrNull()
+            if (x == null || y == null) null else Chest(x, y, p.getOrNull(2) == "1")
+        }
+        chestSheet = lines.firstOrNull()?.trim()
     }
 
     fun storePlaces(text: String) {
@@ -212,7 +227,7 @@ object MapFeed {
 
 /**
  * Loopback server a game mod connects to. Every message is a big-endian u32 length (type byte plus payload),
- * a type byte, then the payload: 1 = PNG or JPEG frame, 2 = UTF-8 title, 4 = nothing to show (payload "boot", or "place:" plus the place name, which may be empty), 5 = JPEG backdrop for that screen, 6 = live map state ("field x y facing", "td name x y facing arrow|star" or "off"), 7 = field tile (row byte, column byte, JPEG), 8 = hero cursor PNG, 9 = field places, 10 = places shown, 11 = mark (kind byte, PNG), 12 = town art ("name variant\\n", JPEG). Messages to the game use type 3 (UTF-8 command).
+ * a type byte, then the payload: 1 = PNG or JPEG frame, 2 = UTF-8 title, 4 = nothing to show (payload "boot", or "place:" plus the place name, which may be empty), 5 = JPEG backdrop for that screen, 6 = live map state ("field x y facing", "td name x y facing arrow|star" or "off"), 7 = field tile (row byte, column byte, JPEG), 8 = hero cursor PNG, 9 = field places, 10 = places shown, 11 = mark (kind byte, PNG), 12 = town art ("name variant\\n", JPEG), 13 = chests (sheet line, then "x y opened" lines). Messages to the game use type 3 (UTF-8 command).
  */
 class MapBridge : SessionPart() {
     @Volatile private var server: ServerSocket? = null
@@ -324,6 +339,10 @@ class MapBridge : SessionPart() {
                         MapFeed.storeMark(payload[0].toInt(), payload.copyOfRange(1, payload.size))
                         MapFeed.onChange?.invoke()
                     }
+                    TYPE_CHESTS -> {
+                        MapFeed.storeChests(String(payload, Charsets.UTF_8))
+                        MapFeed.onChange?.invoke()
+                    }
                     TYPE_TOWN_ART -> {
                         val end = payload.indexOf('\n'.code.toByte())
                         val head = if (end > 0) String(payload, 0, end, Charsets.UTF_8).split(' ') else emptyList()
@@ -389,5 +408,6 @@ class MapBridge : SessionPart() {
         private const val TYPE_SEEN = 10
         private const val TYPE_MARK = 11
         private const val TYPE_TOWN_ART = 12
+        private const val TYPE_CHESTS = 13
     }
 }
