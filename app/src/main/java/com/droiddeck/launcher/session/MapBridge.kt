@@ -148,12 +148,15 @@ object MapFeed {
     class Place(val mapNo: Int, val kind: Int, val x: Float, val y: Float)
     @Volatile var places: List<Place> = emptyList()
     @Volatile var seen: Set<Int> = emptySet()
-    /** Marks: 0 town dot, 1 dungeon dot, 2 the star the game shows instead of the arrow inside buildings, 3 closed chest, 4 opened chest. */
-    private val marks = arrayOfNulls<Bitmap>(5)
+    /** Marks: 0 town dot, 1 dungeon dot, 2 the star the game shows instead of the arrow inside buildings (drawn at the arrow
+     *  picture's scale), 5 closed chest, 6 opened chest, 7 and 8 the same in a badge (all four drawn by the mod, 32 dp each).
+     *  3 and 4 were the game's chest dots, sent by mods up to 0.7.5; no longer used. */
+    const val MARKS = 9
+    private val marks = arrayOfNulls<Bitmap>(MARKS)
     private fun markFile(kind: Int): java.io.File? = liveDir?.let { java.io.File(it, "field/mark$kind.png") }
 
     fun mark(kind: Int): Bitmap? {
-        if (kind !in 0..4) return null
+        if (kind !in 0 until MARKS) return null
         marks[kind]?.let { return it }
         val file = markFile(kind) ?: return null
         if (!file.exists()) return null
@@ -161,7 +164,7 @@ object MapFeed {
     }
 
     fun storeMark(kind: Int, png: ByteArray) {
-        if (kind !in 0..4) return
+        if (kind !in 0 until MARKS) return
         val file = markFile(kind) ?: return
         file.parentFile?.mkdirs()
         file.writeBytes(png)
@@ -172,7 +175,7 @@ object MapFeed {
     class Chest(val x: Float, val y: Float, val opened: Boolean)
     @Volatile var chestSheet: String? = null
     @Volatile var chests: List<Chest> = emptyList()
-    /** Chest marker style: false draws the bare chest, true puts it in a navy shop-style tile (for the coming map options). */
+    /** Chest marker style: false shows the bare chest (marks 5 and 6), true the chest in a navy shop-style tile (7 and 8). */
     @Volatile var chestBadge: Boolean = false
 
     fun storeChests(text: String) {
@@ -206,7 +209,20 @@ object MapFeed {
             add("places")
             if (markFile(0)?.exists() != true || markFile(1)?.exists() != true) add("marks")
         }
-        return listOf("live:on", "live:need:" + missing.joinToString(",") + ";" + extras.joinToString(";"))
+        return listOf("live:on", "live:need:" + missing.joinToString(",") + ";" + extras.joinToString(";"), "live:have:" + townsKept())
+    }
+
+    /** The town and dungeon art kept on the device (both variants), as "name=WxH" items, so the mod photographs only what is
+     *  missing or kept at another size (an older, blurrier copy). Reads only each picture's header. */
+    private fun townsKept(): String {
+        val files = liveDir?.let { java.io.File(it, "town").listFiles() } ?: return ""
+        return files.mapNotNull { file ->
+            val name = file.name.removeSuffix("_0.jpg")
+            if (name == file.name || townFile(name, 1)?.exists() != true) return@mapNotNull null
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.path, options)
+            if (options.outWidth <= 0 || options.outHeight <= 0) null else "$name=${options.outWidth}x${options.outHeight}"
+        }.joinToString(",")
     }
 
     fun sendCommand(command: String) {

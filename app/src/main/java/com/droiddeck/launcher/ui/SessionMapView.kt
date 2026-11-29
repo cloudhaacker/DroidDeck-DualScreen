@@ -191,7 +191,9 @@ internal class SessionMapView(context: Context) : View(context) {
         val sy = (shownY - cy) * scale + height / 2f
         val star = if (town != null && MapFeed.heroStar) MapFeed.mark(2) else null
         if (star != null) {
-            val w = dp(44).toFloat()
+            // The mod draws the star at the arrow picture's scale, so it keeps its in-game size next to the 40 dp arrow.
+            val cursor = MapFeed.loadCursor()
+            val w = dp(40).toFloat() * (if (cursor != null) star.width.toFloat() / cursor.width else 1f)
             val h = w * star.height / star.width
             tileRect.set(sx - w / 2f, sy - h / 2f, sx + w / 2f, sy + h / 2f)
             canvas.drawBitmap(star, null, tileRect, bitmapPaint)
@@ -201,12 +203,16 @@ internal class SessionMapView(context: Context) : View(context) {
 
     private fun drawChests(canvas: Canvas, sheet: String, cx: Float, cy: Float, scale: Float) {
         if (MapFeed.chestSheet != sheet) return
-        val size = dp(if (MapFeed.chestBadge) 24 else 26).toFloat()
+        val base = if (MapFeed.chestBadge) 7 else 5
+        val shut = MapFeed.mark(base) ?: return
+        val open = MapFeed.mark(base + 1) ?: shut
+        val size = dp(32).toFloat()
         for (chest in MapFeed.chests) {
             val px = (chest.x - cx) * scale + width / 2f
             val py = (chest.y - cy) * scale + height / 2f
             if (px < -size || px > width + size || py < -size || py > height + size) continue
-            ChestIcon.draw(canvas, px, py, size, chest.opened, MapFeed.chestBadge)
+            tileRect.set(px - size / 2f, py - size / 2f, px + size / 2f, py + size / 2f)
+            canvas.drawBitmap(if (chest.opened) open else shut, null, tileRect, bitmapPaint)
         }
     }
 
