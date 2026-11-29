@@ -3377,30 +3377,26 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
     }
 
 
-    private var gameVolumeView: android.widget.TextView? = null
-    private val hideGameVolume = Runnable { gameVolumeView?.visibility = android.view.View.GONE }
+    private var gameVolumeView: com.droiddeck.launcher.ui.GameVolumeView? = null
+    private val hideGameVolume = Runnable {
+        gameVolumeView?.animate()?.alpha(0f)?.setDuration(180)?.withEndAction { gameVolumeView?.visibility = android.view.View.GONE }
+    }
 
     private fun showGameVolume(level: Int, maximum: Int, muted: Boolean) {
-        val view = gameVolumeView ?: android.widget.TextView(this).also { v ->
-            v.setTextColor(android.graphics.Color.WHITE)
-            v.textSize = 18f
-            v.typeface = android.graphics.Typeface.MONOSPACE
-            val pad = (12 * resources.displayMetrics.density).toInt()
-            v.setPadding(pad * 2, pad, pad * 2, pad)
-            v.background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(0xCC000000.toInt()); cornerRadius = pad.toFloat()
-            }
+        val view = gameVolumeView ?: com.droiddeck.launcher.ui.GameVolumeView(this).also { v ->
+            val margin = (16 * resources.displayMetrics.density).toInt()
             (window.decorView as android.view.ViewGroup).addView(v, android.widget.FrameLayout.LayoutParams(
                 android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-                android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL).apply { topMargin = pad * 3 })
+                android.view.Gravity.END or android.view.Gravity.CENTER_VERTICAL).apply { rightMargin = margin })
+            v.alpha = 0f
             gameVolumeView = v
         }
-        val filled = if (muted) 0 else level
-        view.text = (if (muted) "Muted  " else "Volume ") + "\u2588".repeat(filled) + "\u2591".repeat((maximum - filled).coerceAtLeast(0)) +
-            (if (muted) "" else "  $level")
+        view.set(level, maximum, muted)
+        view.removeCallbacks(hideGameVolume)
+        view.animate().cancel()
         view.visibility = android.view.View.VISIBLE
         view.bringToFront()
-        view.removeCallbacks(hideGameVolume)
+        view.animate().alpha(1f).setDuration(120)
         view.postDelayed(hideGameVolume, 1500)
     }
 
