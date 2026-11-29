@@ -41,6 +41,45 @@ object MapFeed {
     @Volatile var cursor: Bitmap? = null
     /** Zoom of the live map relative to its start view; kept for the session. */
     @Volatile var liveZoom: Float = 1f
+    /** Live town or dungeon map: the art's name while the hero is in one (heroX/heroY are then pixels of that art), else null. */
+    @Volatile var liveTown: String? = null
+    @Volatile var heroStar: Boolean = false
+    @Volatile var townZoom: Float = 1f
+    private val townArts = android.util.LruCache<String, Bitmap>(3)
+    private val townLoading = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val townAsked = java.util.Collections.synchronizedSet(HashSet<String>())
+    private fun townFile(name: String, variant: Int): java.io.File? = liveDir?.let { java.io.File(it, "town/${name}_$variant.jpg") }
+
+    /** The town art to draw (variant 1 lacks the shop, inn, church and well icons); decodes in the background on first use. */
+    fun townArt(name: String, variant: Int): Bitmap? {
+        val key = "${name}_$variant"
+        townArts.get(key)?.let { return it }
+        val file = townFile(name, variant) ?: return null
+        if (!file.exists() || !townLoading.add(key)) return null
+        decoder.execute {
+            try {
+                val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
+                BitmapFactory.decodeFile(file.path, options)?.let { townArts.put(key, it) }
+            } finally {
+                townLoading.remove(key)
+                onChange?.invoke()
+            }
+        }
+        return null
+    }
+
+    fun storeTownArt(name: String, variant: Int, jpeg: ByteArray) {
+        val file = townFile(name, variant) ?: return
+        file.parentFile?.mkdirs()
+        file.writeBytes(jpeg)
+        townArts.remove("${name}_$variant")
+    }
+
+    /** Asks the mod once per session for town art the device does not have. */
+    fun checkTownArt(name: String) {
+        if (townFile(name, 0)?.exists() == true && townFile(name, 1)?.exists() == true) return
+        if (townAsked.add(name)) sendCommand("live:td:$name")
+    }
     // Full-size tiles for close views (a few at a time), plus a quarter-size copy of every tile (about 5 MB for all 42) for
     // zoomed-out views and as a stand-in while a full tile decodes, so a tile is never drawn as an empty square once known.
     private val tiles = android.util.LruCache<Int, Bitmap>(12)
@@ -109,11 +148,12 @@ object MapFeed {
     class Place(val mapNo: Int, val kind: Int, val x: Float, val y: Float)
     @Volatile var places: List<Place> = emptyList()
     @Volatile var seen: Set<Int> = emptySet()
-    private val marks = arrayOfNulls<Bitmap>(2)
+    /** Marks: 0 town dot, 1 dungeon dot, 2 the star the game shows instead of the arrow inside buildings. */
+    private val marks = arrayOfNulls<Bitmap>(3)
     private fun markFile(kind: Int): java.io.File? = liveDir?.let { java.io.File(it, "field/mark$kind.png") }
 
     fun mark(kind: Int): Bitmap? {
-        if (kind !in 0..1) return null
+        if (kind !in 0..2) return null
         marks[kind]?.let { return it }
         val file = markFile(kind) ?: return null
         if (!file.exists()) return null
@@ -121,6 +161,7 @@ object MapFeed {
     }
 
     fun storeMark(kind: Int, png: ByteArray) {
+        if (kind !in 0..2) return
         val file = markFile(kind) ?: return
         file.parentFile?.mkdirs()
         file.writeBytes(png)
@@ -141,6 +182,7 @@ object MapFeed {
      *  every time: the mod needs it to work out which dots the save shows. */
     fun liveCommands(): List<String> {
         if (!liveMap) return listOf("live:off")
+        townAsked.clear()
         val missing = (0 until TILE_COLUMNS * TILE_ROWS).filter { tileFile(it)?.exists() != true }
         val extras = buildList {
             if (cursorFile()?.exists() != true) add("cursor")
@@ -163,13 +205,14 @@ object MapFeed {
         backdrop = null
         connected = false
         liveField = false
+        liveTown = null
         onChange?.invoke()
     }
 }
 
 /**
  * Loopback server a game mod connects to. Every message is a big-endian u32 length (type byte plus payload),
- * a type byte, then the payload: 1 = PNG or JPEG frame, 2 = UTF-8 title, 4 = nothing to show (payload "boot", or "place:" plus the place name, which may be empty), 5 = JPEG backdrop for that screen, 6 = live map state ("field x y facing" or "off"), 7 = field tile (row byte, column byte, JPEG), 8 = hero cursor PNG. Messages to the game use type 3 (UTF-8 command).
+ * a type byte, then the payload: 1 = PNG or JPEG frame, 2 = UTF-8 title, 4 = nothing to show (payload "boot", or "place:" plus the place name, which may be empty), 5 = JPEG backdrop for that screen, 6 = live map state ("field x y facing", "td name x y facing arrow|star" or "off"), 7 = field tile (row byte, column byte, JPEG), 8 = hero cursor PNG, 9 = field places, 10 = places shown, 11 = mark (kind byte, PNG), 12 = town art ("name variant\\n", JPEG). Messages to the game use type 3 (UTF-8 command).
  */
 class MapBridge : SessionPart() {
     @Volatile private var server: ServerSocket? = null
@@ -246,9 +289,19 @@ class MapBridge : SessionPart() {
                             MapFeed.heroX = parts[1].toFloatOrNull() ?: MapFeed.heroX
                             MapFeed.heroY = parts[2].toFloatOrNull() ?: MapFeed.heroY
                             MapFeed.heroFacing = parts[3].toFloatOrNull() ?: MapFeed.heroFacing
+                            MapFeed.liveTown = null
                             MapFeed.liveField = true
+                        } else if (parts.size >= 6 && parts[0] == "td") {
+                            MapFeed.heroX = parts[2].toFloatOrNull() ?: MapFeed.heroX
+                            MapFeed.heroY = parts[3].toFloatOrNull() ?: MapFeed.heroY
+                            MapFeed.heroFacing = parts[4].toFloatOrNull() ?: MapFeed.heroFacing
+                            MapFeed.heroStar = parts[5] == "star"
+                            MapFeed.liveField = false
+                            MapFeed.liveTown = parts[1]
+                            MapFeed.checkTownArt(parts[1])
                         } else {
                             MapFeed.liveField = false
+                            MapFeed.liveTown = null
                         }
                         MapFeed.onChange?.invoke()
                     }
@@ -271,6 +324,16 @@ class MapBridge : SessionPart() {
                         MapFeed.storeMark(payload[0].toInt(), payload.copyOfRange(1, payload.size))
                         MapFeed.onChange?.invoke()
                     }
+                    TYPE_TOWN_ART -> {
+                        val end = payload.indexOf('\n'.code.toByte())
+                        val head = if (end > 0) String(payload, 0, end, Charsets.UTF_8).split(' ') else emptyList()
+                        val variant = head.getOrNull(1)?.toIntOrNull()
+                        if (head.size >= 2 && variant != null) {
+                            MapFeed.storeTownArt(head[0], variant, payload.copyOfRange(end + 1, payload.size))
+                            Log.i(TAG, "live map: stored town art ${head[0]} variant $variant (${payload.size / 1024} KB)")
+                            MapFeed.onChange?.invoke()
+                        }
+                    }
                     TYPE_CURSOR -> {
                         MapFeed.storeCursor(payload)
                         Log.i(TAG, "live map: stored the cursor")
@@ -287,6 +350,7 @@ class MapBridge : SessionPart() {
                 MapFeed.sender = null
                 MapFeed.connected = false
                 MapFeed.liveField = false
+                MapFeed.liveTown = null
                 // The game closed: drop the last map picture, or the screen shows it for a moment because the idle picture only draws while connected.
                 MapFeed.bitmap = null
                 MapFeed.idle = false
@@ -324,5 +388,6 @@ class MapBridge : SessionPart() {
         private const val TYPE_PLACES = 9
         private const val TYPE_SEEN = 10
         private const val TYPE_MARK = 11
+        private const val TYPE_TOWN_ART = 12
     }
 }

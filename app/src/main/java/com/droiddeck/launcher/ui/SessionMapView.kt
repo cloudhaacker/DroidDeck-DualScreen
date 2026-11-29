@@ -62,7 +62,7 @@ internal class SessionMapView(context: Context) : View(context) {
             if (live()) {
                 panX = 0f
                 panY = 0f
-                MapFeed.liveZoom = 1f
+                if (MapFeed.liveTown != null) MapFeed.townZoom = 1f else MapFeed.liveZoom = 1f
                 invalidate()
                 return true
             }
@@ -74,7 +74,9 @@ internal class SessionMapView(context: Context) : View(context) {
     private val scaler = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
             if (live()) {
-                MapFeed.liveZoom = (MapFeed.liveZoom * detector.scaleFactor).coerceIn(0.2f, 5f)
+                // Field: 0.08 shows the whole 7168-pixel sheet. Towns: 0.5 shows a little more than the whole map.
+                if (MapFeed.liveTown != null) MapFeed.townZoom = (MapFeed.townZoom * detector.scaleFactor).coerceIn(0.5f, 5f)
+                else MapFeed.liveZoom = (MapFeed.liveZoom * detector.scaleFactor).coerceIn(0.08f, 5f)
                 invalidate()
                 return true
             }
@@ -142,10 +144,16 @@ internal class SessionMapView(context: Context) : View(context) {
     private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(220, 40, 40) }
     private val arrowPath = android.graphics.Path()
 
-    private fun live(): Boolean = MapFeed.liveMap && MapFeed.liveAreaView && MapFeed.liveField && MapFeed.connected
+    private fun live(): Boolean = MapFeed.liveMap && MapFeed.liveAreaView && (MapFeed.liveField || MapFeed.liveTown != null) && MapFeed.connected
 
-    // Screen pixels per sheet pixel: the start view shows about 700 sheet pixels (two thirds of a tile) across.
-    private fun liveScale(): Float = width / 700f * MapFeed.liveZoom
+    // Screen pixels per sheet pixel. Field: the start view shows about 700 sheet pixels (two thirds of a tile) across.
+    // Town or dungeon: two thirds of the map's width.
+    private fun liveScale(): Float {
+        val town = MapFeed.liveTown ?: return width / 700f * MapFeed.liveZoom
+        val art = MapFeed.townArt(town, 0)
+        return width * 1.5f / (art?.width ?: 1024) * MapFeed.townZoom
+    }
+    private var shownSheet: String? = null
 
     private fun drawLive(canvas: Canvas) {
         val now = android.os.SystemClock.uptimeMillis()
@@ -153,6 +161,14 @@ internal class SessionMapView(context: Context) : View(context) {
         lastFrame = now
         val tx = MapFeed.heroX
         val ty = MapFeed.heroY
+        val town = MapFeed.liveTown
+        val sheet = town ?: "field"
+        if (sheet != shownSheet) {
+            shownSheet = sheet
+            shownX = Float.NaN
+            panX = 0f
+            panY = 0f
+        }
         if (shownX.isNaN() || Math.hypot((tx - shownX).toDouble(), (ty - shownY).toDouble()) > 1500.0) {
             shownX = tx
             shownY = ty
@@ -167,6 +183,30 @@ internal class SessionMapView(context: Context) : View(context) {
         val scale = liveScale()
         val cx = shownX + panX
         val cy = shownY + panY
+        if (town != null) {
+            drawTown(canvas, town, cx, cy, scale)
+        } else drawField(canvas, cx, cy, scale)
+        val sx = (shownX - cx) * scale + width / 2f
+        val sy = (shownY - cy) * scale + height / 2f
+        val star = if (town != null && MapFeed.heroStar) MapFeed.mark(2) else null
+        if (star != null) {
+            val w = dp(28).toFloat()
+            val h = w * star.height / star.width
+            tileRect.set(sx - w / 2f, sy - h / 2f, sx + w / 2f, sy + h / 2f)
+            canvas.drawBitmap(star, null, tileRect, bitmapPaint)
+        } else drawArrow(canvas, sx, sy)
+        if (Math.abs(tx - shownX) > 0.3f || Math.abs(ty - shownY) > 0.3f || Math.abs(turn) > 0.5f) postInvalidateOnAnimation() else lastFrame = 0L
+    }
+
+    private fun drawTown(canvas: Canvas, town: String, cx: Float, cy: Float, scale: Float) {
+        val art = MapFeed.townArt(town, if (MapFeed.iconsHidden) 1 else 0) ?: MapFeed.townArt(town, 0) ?: return
+        val left = -cx * scale + width / 2f
+        val top = -cy * scale + height / 2f
+        tileRect.set(left, top, left + art.width * scale, top + art.height * scale)
+        canvas.drawBitmap(art, null, tileRect, bitmapPaint)
+    }
+
+    private fun drawField(canvas: Canvas, cx: Float, cy: Float, scale: Float) {
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), seaPaint)
         for (row in 0 until MapFeed.TILE_ROWS) {
             for (col in 0 until MapFeed.TILE_COLUMNS) {
@@ -194,8 +234,9 @@ internal class SessionMapView(context: Context) : View(context) {
                 canvas.drawBitmap(mark, null, tileRect, bitmapPaint)
             }
         }
-        val sx = (shownX - cx) * scale + width / 2f
-        val sy = (shownY - cy) * scale + height / 2f
+    }
+
+    private fun drawArrow(canvas: Canvas, sx: Float, sy: Float) {
         canvas.save()
         // The game turns its arrow by Euler z = facing (counter-clockwise with y up); the canvas turns clockwise with y down.
         canvas.rotate(-shownFacing, sx, sy)
@@ -215,7 +256,6 @@ internal class SessionMapView(context: Context) : View(context) {
             canvas.drawPath(arrowPath, arrowPaint)
         }
         canvas.restore()
-        if (Math.abs(tx - shownX) > 0.3f || Math.abs(ty - shownY) > 0.3f || Math.abs(turn) > 0.5f) postInvalidateOnAnimation() else lastFrame = 0L
     }
 
     private fun drawIdle(canvas: Canvas) {
