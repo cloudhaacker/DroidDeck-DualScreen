@@ -234,6 +234,8 @@ android {
             maxParallelForks = 2
             def logTarget = providers.systemProperty('robolectric.logging').orNull
             if (logTarget != null) systemProperty 'robolectric.logging', logTarget
+            def robolectricRepo = providers.systemProperty('robolectric.dependency.repo.url').orNull
+            if (robolectricRepo != null) systemProperty 'robolectric.dependency.repo.url', robolectricRepo
         }
     }
 

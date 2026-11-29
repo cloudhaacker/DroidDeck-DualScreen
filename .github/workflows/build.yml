@@ -701,15 +701,16 @@ jobs:
           set -o pipefail
           mkdir -p app/build
           run_tests() {
-            ./gradlew testReleaseUnitTest --console=plain --info --stacktrace -Drobolectric.logging=stderr -PndkVersion="$NDK_VERSION" 2>&1 | tee "$1"
+            ./gradlew testReleaseUnitTest --console=plain --info --stacktrace -Drobolectric.logging=stderr -Drobolectric.dependency.repo.url="$2" -PndkVersion="$NDK_VERSION" 2>&1 | tee "$1"
           }
-          if run_tests app/build/unit-tests.log; then exit 0; fi
+          # Google's mirror of Maven Central first; it does not rate-limit runners the way Maven Central does.
+          if run_tests app/build/unit-tests.log https://maven-central.storage-download.googleapis.com/maven2; then exit 0; fi
           # A second try fetches only the jars the first one missed; real test failures fail again.
           if ! grep -q "Failed to fetch maven artifact" app/build/unit-tests.log; then exit 1; fi
-          echo "::warning::Robolectric could not download some Android jars (Maven Central rate limit); trying the tests once more"
+          echo "::warning::Robolectric could not download some Android jars from the mirror; trying the tests once more from Maven Central"
           mv app/build/unit-tests.log app/build/unit-tests-first-try.log
           sleep 60
-          run_tests app/build/unit-tests.log
+          run_tests app/build/unit-tests.log https://repo1.maven.org/maven2
 
       - name: Save Robolectric jars
         if: always() && steps.robolectric-cache.outputs.cache-hit != 'true' && steps.unit-tests.outcome == 'success'
