@@ -88,7 +88,9 @@ class DeviceControlsComponent(context: Context, root: File, private val activity
             val maximum = if (takeover) own.maximum else audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
             val muted = if (takeover) own.muted else audio.isStreamMute(AudioManager.STREAM_MUSIC)
             val gain = ownGain(level, maximum, muted)
-            val state = "$level $maximum ${if (muted) 1 else 0}" + (gain?.let { " " + String.format(java.util.Locale.US, "%.6f", it) } ?: "")
+            // With the keys taken, Linux sees a fixed full volume so Steam shows no volume overlay of its own; the gain carries the level.
+            val shown = if (takeover && gain != null) "$maximum $maximum 0" else "$level $maximum ${if (muted) 1 else 0}"
+            val state = shown + (gain?.let { " " + String.format(java.util.Locale.US, "%.6f", it) } ?: "")
             if (state != lastVolumeState) {
                 lastVolumeState = state
                 Log.i(TAG, "volume: Android media volume $level/$maximum muted=$muted" +
@@ -165,12 +167,18 @@ class DeviceControlsComponent(context: Context, root: File, private val activity
                 when (name) {
                     "brightness.request" -> text.toFloatOrNull()?.takeIf { it.isFinite() && it in 0f..1f }?.let(::brightness)
                     "volume.request" -> text.toIntOrNull()?.let {
+                        if (com.droiddeck.launcher.input.OwnVolumeKeys.active(context)) {
+                            com.droiddeck.launcher.input.OwnVolumeKeys.setFromLinux(context, requested = it)
+                            return@let
+                        }
                         val before = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
                         audio.setStreamVolume(AudioManager.STREAM_MUSIC,
                             it.coerceIn(0, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)), 0)
                         Log.i(TAG, "volume: Linux asked for $it, Android media volume $before -> " + audio.getStreamVolume(AudioManager.STREAM_MUSIC))
                     }
-                    "mute.request" -> if (text == "0" || text == "1") {
+                    "mute.request" -> if ((text == "0" || text == "1") && com.droiddeck.launcher.input.OwnVolumeKeys.active(context)) {
+                        com.droiddeck.launcher.input.OwnVolumeKeys.setFromLinux(context, mute = text == "1")
+                    } else if (text == "0" || text == "1") {
                         Log.i(TAG, "volume: Linux asked for mute $text")
                         audio.adjustStreamVolume(AudioManager.STREAM_MUSIC,
                             if (text == "1") AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE, 0)

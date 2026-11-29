@@ -52,6 +52,16 @@ object OwnVolumeKeys {
         return true
     }
 
+    // Steam's volume slider on the Linux side; the sink only ever sees full volume while DroidDeck keeps its own.
+    fun setFromLinux(context: Context, requested: Int? = null, mute: Boolean? = null) {
+        ensureLevel(context)
+        if (requested != null) level = requested.coerceIn(0, maximum)
+        if (mute != null) muted = mute
+        SessionPrefs.setGameVolume(context, level)
+        Log.i(TAG, "game volume $level/$maximum muted=$muted (asked by the Linux side)")
+        listener?.invoke()
+    }
+
     private fun parkMedia(audio: AudioManager) {
         val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         val now = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
