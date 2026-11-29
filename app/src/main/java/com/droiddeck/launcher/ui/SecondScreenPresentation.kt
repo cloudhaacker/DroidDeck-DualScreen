@@ -419,6 +419,7 @@ class SecondScreenPresentation(
                     MapFeed.iconsHidden = hidden
                     com.droiddeck.launcher.session.SessionPrefs.setMapIconsHidden(context, hidden)
                     MapFeed.sendCommand(if (hidden) "icons:0" else "icons:1")
+                    MapFeed.onChange?.invoke()
                 },
             )
         }

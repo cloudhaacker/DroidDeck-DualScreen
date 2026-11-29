@@ -105,12 +105,49 @@ object MapFeed {
         cursor = BitmapFactory.decodeByteArray(png, 0, png.size)
     }
 
-    /** What to tell the mod: switch live data on or off, and which tiles and cursor are still missing on the device. */
+    /** Field place dots: sheet position and kind (0 town, 1 dungeon) by map number, and which ones the game shows now. */
+    class Place(val mapNo: Int, val kind: Int, val x: Float, val y: Float)
+    @Volatile var places: List<Place> = emptyList()
+    @Volatile var seen: Set<Int> = emptySet()
+    private val marks = arrayOfNulls<Bitmap>(2)
+    private fun markFile(kind: Int): java.io.File? = liveDir?.let { java.io.File(it, "field/mark$kind.png") }
+
+    fun mark(kind: Int): Bitmap? {
+        if (kind !in 0..1) return null
+        marks[kind]?.let { return it }
+        val file = markFile(kind) ?: return null
+        if (!file.exists()) return null
+        return BitmapFactory.decodeFile(file.path)?.also { marks[kind] = it }
+    }
+
+    fun storeMark(kind: Int, png: ByteArray) {
+        val file = markFile(kind) ?: return
+        file.parentFile?.mkdirs()
+        file.writeBytes(png)
+        marks[kind] = BitmapFactory.decodeByteArray(png, 0, png.size)
+    }
+
+    fun storePlaces(text: String) {
+        places = text.lineSequence().mapNotNull { line ->
+            val p = line.trim().split(' ')
+            if (p.size < 4) null else {
+                val mapNo = p[0].toIntOrNull(); val kind = p[1].toIntOrNull(); val x = p[2].toFloatOrNull(); val y = p[3].toFloatOrNull()
+                if (mapNo == null || kind == null || x == null || y == null) null else Place(mapNo, kind, x, y)
+            }
+        }.toList()
+    }
+
+    /** What to tell the mod: switch live data on or off, and which art is still missing on the device. The place list is asked for
+     *  every time: the mod needs it to work out which dots the save shows. */
     fun liveCommands(): List<String> {
         if (!liveMap) return listOf("live:off")
         val missing = (0 until TILE_COLUMNS * TILE_ROWS).filter { tileFile(it)?.exists() != true }
-        val cursorMissing = cursorFile()?.exists() != true
-        return listOf("live:on", "live:need:" + missing.joinToString(",") + if (cursorMissing) ";cursor" else "")
+        val extras = buildList {
+            if (cursorFile()?.exists() != true) add("cursor")
+            add("places")
+            if (markFile(0)?.exists() != true || markFile(1)?.exists() != true) add("marks")
+        }
+        return listOf("live:on", "live:need:" + missing.joinToString(",") + ";" + extras.joinToString(";"))
     }
 
     fun sendCommand(command: String) {
@@ -221,6 +258,19 @@ class MapBridge : SessionPart() {
                         Log.i(TAG, "live map: stored tile $index (${payload.size / 1024} KB)")
                         MapFeed.onChange?.invoke()
                     }
+                    TYPE_PLACES -> {
+                        MapFeed.storePlaces(String(payload, Charsets.UTF_8))
+                        Log.i(TAG, "live map: ${MapFeed.places.size} places")
+                        MapFeed.onChange?.invoke()
+                    }
+                    TYPE_SEEN -> {
+                        MapFeed.seen = String(payload, Charsets.UTF_8).split(',').mapNotNull { it.trim().toIntOrNull() }.toSet()
+                        MapFeed.onChange?.invoke()
+                    }
+                    TYPE_MARK -> if (payload.size > 1) {
+                        MapFeed.storeMark(payload[0].toInt(), payload.copyOfRange(1, payload.size))
+                        MapFeed.onChange?.invoke()
+                    }
                     TYPE_CURSOR -> {
                         MapFeed.storeCursor(payload)
                         Log.i(TAG, "live map: stored the cursor")
@@ -271,5 +321,8 @@ class MapBridge : SessionPart() {
         private const val TYPE_LIVE = 6
         private const val TYPE_TILE = 7
         private const val TYPE_CURSOR = 8
+        private const val TYPE_PLACES = 9
+        private const val TYPE_SEEN = 10
+        private const val TYPE_MARK = 11
     }
 }

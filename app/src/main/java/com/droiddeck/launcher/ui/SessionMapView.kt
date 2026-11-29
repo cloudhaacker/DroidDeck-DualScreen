@@ -180,6 +180,20 @@ internal class SessionMapView(context: Context) : View(context) {
                 else canvas.drawRect(tileRect, missingPaint)
             }
         }
+        if (!MapFeed.iconsHidden) {
+            val seen = MapFeed.seen
+            for (place in MapFeed.places) {
+                if (place.mapNo !in seen) continue
+                val mark = MapFeed.mark(place.kind) ?: continue
+                val px = (place.x - cx) * scale + width / 2f
+                val py = (place.y - cy) * scale + height / 2f
+                val w = dp(20).toFloat()
+                val h = w * mark.height / mark.width
+                if (px < -w || px > width + w || py < -h || py > height + h) continue
+                tileRect.set(px - w / 2f, py - h / 2f, px + w / 2f, py + h / 2f)
+                canvas.drawBitmap(mark, null, tileRect, bitmapPaint)
+            }
+        }
         val sx = (shownX - cx) * scale + width / 2f
         val sy = (shownY - cy) * scale + height / 2f
         canvas.save()
