@@ -788,9 +788,12 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
             gameOnBottom = false
         }
         com.droiddeck.launcher.session.MapFeed.iconsHidden = SessionPrefs.mapIconsHidden(this)
+        com.droiddeck.launcher.session.MapFeed.liveMap = SessionPrefs.liveMap(this)
+        com.droiddeck.launcher.session.MapFeed.liveDir = java.io.File(filesDir, "livemap")
         com.droiddeck.launcher.session.MapFeed.onConnect = {
             uiHandler.post {
                 com.droiddeck.launcher.session.MapFeed.sendCommand(if (com.droiddeck.launcher.session.MapFeed.iconsHidden) "icons:0" else "icons:1")
+                com.droiddeck.launcher.session.MapFeed.liveCommands().forEach { com.droiddeck.launcher.session.MapFeed.sendCommand(it) }
                 gameMapConnected()
             }
         }

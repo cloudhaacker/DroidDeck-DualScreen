@@ -2259,6 +2259,7 @@
     <string name="second_map_area">Area</string>
     <string name="second_map_world">World</string>
     <string name="second_map_icons">Icons</string>
+    <string name="second_map_live">Live</string>
     <string name="second_idle_mod">DualScreenBridge</string>
     <string name="second_idle_credit">Made with MelonLoader</string>
     <string name="second_mode_screen_zoom">Screen zoom</string>

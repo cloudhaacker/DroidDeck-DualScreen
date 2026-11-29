@@ -131,6 +131,12 @@ object SessionPrefs {
 
     fun mapIconsHidden(context: Context): Boolean = prefs(context).getBoolean("mapIconsHidden", false)
 
+    fun liveMap(context: Context): Boolean = prefs(context).getBoolean("liveMap", false)
+
+    fun setLiveMap(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean("liveMap", on).apply()
+    }
+
     fun setMapIconsHidden(context: Context, hidden: Boolean) {
         prefs(context).edit().putBoolean("mapIconsHidden", hidden).apply()
     }

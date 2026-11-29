@@ -43,6 +43,13 @@ internal class SessionMapView(context: Context) : View(context) {
         override fun onDown(e: MotionEvent): Boolean = true
 
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
+            if (live()) {
+                val scale = liveScale()
+                panX += distanceX / scale
+                panY += distanceY / scale
+                invalidate()
+                return true
+            }
             if (dest.width() > 0f && dest.height() > 0f) {
                 pendingDx -= distanceX / dest.width()
                 pendingDy -= distanceY / dest.height()
@@ -52,6 +59,13 @@ internal class SessionMapView(context: Context) : View(context) {
         }
 
         override fun onDoubleTap(e: MotionEvent): Boolean {
+            if (live()) {
+                panX = 0f
+                panY = 0f
+                MapFeed.liveZoom = 1f
+                invalidate()
+                return true
+            }
             MapFeed.sendCommand("view:reset")
             return true
         }
@@ -59,6 +73,11 @@ internal class SessionMapView(context: Context) : View(context) {
 
     private val scaler = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
+            if (live()) {
+                MapFeed.liveZoom = (MapFeed.liveZoom * detector.scaleFactor).coerceIn(0.2f, 5f)
+                invalidate()
+                return true
+            }
             pendingZoom *= detector.scaleFactor
             flush(false)
             return true
@@ -81,15 +100,19 @@ internal class SessionMapView(context: Context) : View(context) {
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (MapFeed.bitmap == null || MapFeed.idle) return false
+        if (!live() && (MapFeed.bitmap == null || MapFeed.idle)) return false
         scaler.onTouchEvent(event)
         if (!scaler.isInProgress) gestures.onTouchEvent(event)
-        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) flush(true)
+        if (!live() && (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL)) flush(true)
         return true
     }
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(Color.BLACK)
+        if (live()) {
+            drawLive(canvas)
+            return
+        }
         if (MapFeed.idle && MapFeed.connected) {
             drawIdle(canvas)
             return
@@ -104,6 +127,76 @@ internal class SessionMapView(context: Context) : View(context) {
         val h = bitmap.height * scale
         dest.set((width - w) / 2f, (height - h) / 2f, (width + w) / 2f, (height + h) / 2f)
         canvas.drawBitmap(bitmap, null, dest, bitmapPaint)
+    }
+
+    // Live field map: the app draws the tiles it keeps on the device and glides the game's arrow between the mod's updates.
+    private var panX = 0f
+    private var panY = 0f
+    private var shownX = Float.NaN
+    private var shownY = 0f
+    private var lastFrame = 0L
+    private val tileRect = RectF()
+    private val seaPaint = Paint().apply { color = Color.rgb(46, 74, 66) }
+    private val missingPaint = Paint().apply { color = Color.rgb(36, 52, 50) }
+    private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(220, 40, 40) }
+    private val arrowPath = android.graphics.Path()
+
+    private fun live(): Boolean = MapFeed.liveMap && MapFeed.liveAreaView && MapFeed.liveField && MapFeed.connected
+
+    // Screen pixels per sheet pixel: the start view shows about 1100 sheet pixels (a little more than one tile) across.
+    private fun liveScale(): Float = width / 1100f * MapFeed.liveZoom
+
+    private fun drawLive(canvas: Canvas) {
+        val now = android.os.SystemClock.uptimeMillis()
+        val dt = if (lastFrame == 0L) 0f else ((now - lastFrame) / 1000f).coerceAtMost(0.1f)
+        lastFrame = now
+        val tx = MapFeed.heroX
+        val ty = MapFeed.heroY
+        if (shownX.isNaN() || Math.hypot((tx - shownX).toDouble(), (ty - shownY).toDouble()) > 1500.0) {
+            shownX = tx
+            shownY = ty
+        } else {
+            val k = (dt * 10f).coerceAtMost(1f)
+            shownX += (tx - shownX) * k
+            shownY += (ty - shownY) * k
+        }
+        val scale = liveScale()
+        val cx = shownX + panX
+        val cy = shownY + panY
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), seaPaint)
+        for (row in 0 until MapFeed.TILE_ROWS) {
+            for (col in 0 until MapFeed.TILE_COLUMNS) {
+                val left = (col * MapFeed.TILE_W - cx) * scale + width / 2f
+                val top = (row * MapFeed.TILE_H - cy) * scale + height / 2f
+                tileRect.set(left, top, left + MapFeed.TILE_W * scale, top + MapFeed.TILE_H * scale)
+                if (tileRect.right < 0f || tileRect.left > width || tileRect.bottom < 0f || tileRect.top > height) continue
+                val bitmap = MapFeed.tile(row * MapFeed.TILE_COLUMNS + col)
+                if (bitmap != null) canvas.drawBitmap(bitmap, null, tileRect, bitmapPaint)
+                else canvas.drawRect(tileRect, missingPaint)
+            }
+        }
+        val sx = (shownX - cx) * scale + width / 2f
+        val sy = (shownY - cy) * scale + height / 2f
+        canvas.save()
+        // The game turns its arrow by Euler z = facing (counter-clockwise with y up); the canvas turns clockwise with y down.
+        canvas.rotate(-MapFeed.heroFacing, sx, sy)
+        val cursor = MapFeed.loadCursor()
+        if (cursor != null) {
+            val w = dp(30).toFloat()
+            val h = w * cursor.height / cursor.width
+            tileRect.set(sx - w / 2f, sy - h, sx + w / 2f, sy)
+            canvas.drawBitmap(cursor, null, tileRect, bitmapPaint)
+        } else {
+            val s = dp(14).toFloat()
+            arrowPath.reset()
+            arrowPath.moveTo(sx, sy - s * 2f)
+            arrowPath.lineTo(sx - s, sy)
+            arrowPath.lineTo(sx + s, sy)
+            arrowPath.close()
+            canvas.drawPath(arrowPath, arrowPaint)
+        }
+        canvas.restore()
+        if (Math.abs(tx - shownX) > 0.3f || Math.abs(ty - shownY) > 0.3f) postInvalidateOnAnimation() else lastFrame = 0L
     }
 
     private fun drawIdle(canvas: Canvas) {

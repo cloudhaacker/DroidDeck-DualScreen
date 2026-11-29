@@ -2,6 +2,7 @@ package com.droiddeck.launcher.ui
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.NearMe
 import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material.icons.outlined.Public
 import com.droiddeck.launcher.R
@@ -396,8 +397,23 @@ class SecondScreenPresentation(
     private fun renderGameMap() {
         bar(SecondScreenMode.GAME_MAP) {
             listOf(
-                BarExtra(context.getString(R.string.second_map_area), vector = Icons.Outlined.Map, tag = "bottom-map-area") { MapFeed.sendCommand("view:area") },
-                BarExtra(context.getString(R.string.second_map_world), vector = Icons.Outlined.Public, tag = "bottom-map-world") { MapFeed.sendCommand("view:world") },
+                BarExtra(context.getString(R.string.second_map_area), vector = Icons.Outlined.Map, tag = "bottom-map-area") {
+                    MapFeed.liveAreaView = true
+                    MapFeed.sendCommand("view:area")
+                    MapFeed.onChange?.invoke()
+                },
+                BarExtra(context.getString(R.string.second_map_world), vector = Icons.Outlined.Public, tag = "bottom-map-world") {
+                    MapFeed.liveAreaView = false
+                    MapFeed.sendCommand("view:world")
+                    MapFeed.onChange?.invoke()
+                },
+                BarExtra(context.getString(R.string.second_map_live), vector = androidx.compose.material.icons.Icons.Outlined.NearMe, active = MapFeed.liveMap, tag = "bottom-map-live") {
+                    val on = !MapFeed.liveMap
+                    MapFeed.liveMap = on
+                    com.droiddeck.launcher.session.SessionPrefs.setLiveMap(context, on)
+                    MapFeed.liveCommands().forEach { MapFeed.sendCommand(it) }
+                    MapFeed.onChange?.invoke()
+                },
                 BarExtra(context.getString(R.string.second_map_icons), vector = Icons.Outlined.Place, active = !MapFeed.iconsHidden, tag = "bottom-map-icons") {
                     val hidden = !MapFeed.iconsHidden
                     MapFeed.iconsHidden = hidden

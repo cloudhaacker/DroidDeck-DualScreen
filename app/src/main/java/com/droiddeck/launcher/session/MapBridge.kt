@@ -30,6 +30,74 @@ object MapFeed {
     @Volatile var onConnect: (() -> Unit)? = null
     @Volatile var sender: ((String) -> Unit)? = null
 
+    /** Live field map: the app draws the field area map from tiles kept on the device; the mod sends only the hero spot. */
+    var liveMap by mutableStateOf(false)
+    @Volatile var liveDir: java.io.File? = null
+    @Volatile var liveAreaView: Boolean = true
+    @Volatile var liveField: Boolean = false
+    @Volatile var heroX: Float = 0f
+    @Volatile var heroY: Float = 0f
+    @Volatile var heroFacing: Float = 0f
+    @Volatile var cursor: Bitmap? = null
+    /** Zoom of the live map relative to its start view; kept for the session. */
+    @Volatile var liveZoom: Float = 1f
+    private val tiles = android.util.LruCache<Int, Bitmap>(12)
+    private val loading = java.util.Collections.synchronizedSet(HashSet<Int>())
+    private val decoder = Executors.newSingleThreadExecutor { task -> Thread(task, "live-map-tiles").apply { isDaemon = true } }
+    const val TILE_COLUMNS = 7
+    const val TILE_ROWS = 6
+    const val TILE_W = 1024f
+    const val TILE_H = 896f
+
+    fun tileFile(index: Int): java.io.File? = liveDir?.let { java.io.File(it, "field/$index.jpg") }
+    private fun cursorFile(): java.io.File? = liveDir?.let { java.io.File(it, "field/cursor.png") }
+
+    /** A field tile if it is decoded already; otherwise starts decoding it from the device and returns null. */
+    fun tile(index: Int): Bitmap? {
+        tiles.get(index)?.let { return it }
+        val file = tileFile(index) ?: return null
+        if (!file.exists() || !loading.add(index)) return null
+        decoder.execute {
+            try {
+                val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
+                BitmapFactory.decodeFile(file.path, options)?.let { tiles.put(index, it) }
+            } finally {
+                loading.remove(index)
+                onChange?.invoke()
+            }
+        }
+        return null
+    }
+
+    fun storeTile(index: Int, jpeg: ByteArray) {
+        val file = tileFile(index) ?: return
+        file.parentFile?.mkdirs()
+        file.writeBytes(jpeg)
+        tiles.remove(index)
+    }
+
+    fun loadCursor(): Bitmap? {
+        cursor?.let { return it }
+        val file = cursorFile() ?: return null
+        if (!file.exists()) return null
+        return BitmapFactory.decodeFile(file.path)?.also { cursor = it }
+    }
+
+    fun storeCursor(png: ByteArray) {
+        val file = cursorFile() ?: return
+        file.parentFile?.mkdirs()
+        file.writeBytes(png)
+        cursor = BitmapFactory.decodeByteArray(png, 0, png.size)
+    }
+
+    /** What to tell the mod: switch live data on or off, and which tiles and cursor are still missing on the device. */
+    fun liveCommands(): List<String> {
+        if (!liveMap) return listOf("live:off")
+        val missing = (0 until TILE_COLUMNS * TILE_ROWS).filter { tileFile(it)?.exists() != true }
+        val cursorMissing = cursorFile()?.exists() != true
+        return listOf("live:on", "live:need:" + missing.joinToString(",") + if (cursorMissing) ";cursor" else "")
+    }
+
     fun sendCommand(command: String) {
         sender?.invoke(command)
     }
@@ -42,13 +110,14 @@ object MapFeed {
         boot = false
         backdrop = null
         connected = false
+        liveField = false
         onChange?.invoke()
     }
 }
 
 /**
  * Loopback server a game mod connects to. Every message is a big-endian u32 length (type byte plus payload),
- * a type byte, then the payload: 1 = PNG or JPEG frame, 2 = UTF-8 title, 4 = nothing to show (payload "boot", or "place:" plus the place name, which may be empty), 5 = JPEG backdrop for that screen. Messages to the game use type 3 (UTF-8 command).
+ * a type byte, then the payload: 1 = PNG or JPEG frame, 2 = UTF-8 title, 4 = nothing to show (payload "boot", or "place:" plus the place name, which may be empty), 5 = JPEG backdrop for that screen, 6 = live map state ("field x y facing" or "off"), 7 = field tile (row byte, column byte, JPEG), 8 = hero cursor PNG. Messages to the game use type 3 (UTF-8 command).
  */
 class MapBridge : SessionPart() {
     @Volatile private var server: ServerSocket? = null
@@ -119,6 +188,29 @@ class MapBridge : SessionPart() {
                         MapFeed.backdrop = it
                         MapFeed.onChange?.invoke()
                     }
+                    TYPE_LIVE -> {
+                        val parts = String(payload, Charsets.UTF_8).split(' ')
+                        if (parts.size >= 4 && parts[0] == "field") {
+                            MapFeed.heroX = parts[1].toFloatOrNull() ?: MapFeed.heroX
+                            MapFeed.heroY = parts[2].toFloatOrNull() ?: MapFeed.heroY
+                            MapFeed.heroFacing = parts[3].toFloatOrNull() ?: MapFeed.heroFacing
+                            MapFeed.liveField = true
+                        } else {
+                            MapFeed.liveField = false
+                        }
+                        MapFeed.onChange?.invoke()
+                    }
+                    TYPE_TILE -> if (payload.size > 2) {
+                        val index = payload[0].toInt() * MapFeed.TILE_COLUMNS + payload[1].toInt()
+                        MapFeed.storeTile(index, payload.copyOfRange(2, payload.size))
+                        Log.i(TAG, "live map: stored tile $index (${payload.size / 1024} KB)")
+                        MapFeed.onChange?.invoke()
+                    }
+                    TYPE_CURSOR -> {
+                        MapFeed.storeCursor(payload)
+                        Log.i(TAG, "live map: stored the cursor")
+                        MapFeed.onChange?.invoke()
+                    }
                 }
             }
         } catch (e: IOException) {
@@ -129,6 +221,7 @@ class MapBridge : SessionPart() {
                 client = null
                 MapFeed.sender = null
                 MapFeed.connected = false
+                MapFeed.liveField = false
                 // The game closed: drop the last map picture, or the screen shows it for a moment because the idle picture only draws while connected.
                 MapFeed.bitmap = null
                 MapFeed.idle = false
@@ -160,5 +253,8 @@ class MapBridge : SessionPart() {
         private const val TYPE_COMMAND = 3
         private const val TYPE_IDLE = 4
         private const val TYPE_BACKDROP = 5
+        private const val TYPE_LIVE = 6
+        private const val TYPE_TILE = 7
+        private const val TYPE_CURSOR = 8
     }
 }
