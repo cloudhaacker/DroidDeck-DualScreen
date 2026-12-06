@@ -206,7 +206,8 @@ internal class SessionMapView(context: Context) : View(context) {
         val base = if (MapFeed.chestBadge) 7 else 5
         val shut = MapFeed.mark(base) ?: return
         val open = MapFeed.mark(base + 1) ?: shut
-        val size = dp(32).toFloat()
+        // 44 dp picture: the chest inside fills about 36 dp, close to the 40 dp arrow (32 dp looked small next to it on the Thor).
+        val size = dp(44).toFloat()
         for (chest in MapFeed.chests) {
             val px = (chest.x - cx) * scale + width / 2f
             val py = (chest.y - cy) * scale + height / 2f
