@@ -42,6 +42,8 @@ import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -252,6 +254,8 @@ internal val SecondScreenMode.icon: ImageVector get() = when (this) {
     SecondScreenMode.MIRROR -> Icons.Outlined.CropFree
     SecondScreenMode.STEAM_QAM -> Icons.Outlined.ViewSidebar
     SecondScreenMode.ART -> Icons.Outlined.Wallpaper
+    SecondScreenMode.GAME_MAP -> Icons.Outlined.Map
+    SecondScreenMode.SCREEN_ZOOM -> Icons.Outlined.ZoomIn
     SecondScreenMode.DESKTOP -> Icons.Outlined.DesktopWindows
 }
 
