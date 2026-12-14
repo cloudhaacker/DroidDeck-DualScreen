@@ -30,14 +30,20 @@ internal object ScreenZoom {
     var fps by mutableStateOf(30)
     private var loadedKey: String? = null
 
-    fun key(): String = SessionState.gameId ?: "general"
+    /** The game the bottom screen remembers panels for; set by the session, null until a game is known. */
+    var gameKey: () -> String? = { null }
 
+    private fun key(): String = gameKey() ?: "general"
+
+    /** Loads the settings of the current game; does nothing while that game's settings are already loaded. */
     fun load(context: Context) {
         val key = key()
         if (loadedKey == key) return
         loadedKey = key
         centreX = 0.5f; centreY = 0.5f; zoom = 1f; sharp = false; fps = 30
-        val parts = SessionPrefs.screenZoom(context, key)?.split(",") ?: return
+        // Before 0.8 the settings were kept under the launched game's id.
+        val legacy = SessionState.gameId?.takeIf { key != "general" }?.let { SessionPrefs.screenZoom(context, it) }
+        val parts = (SessionPrefs.screenZoom(context, key) ?: legacy)?.split(",") ?: return
         parts.getOrNull(0)?.toFloatOrNull()?.let { centreX = it }
         parts.getOrNull(1)?.toFloatOrNull()?.let { centreY = it }
         parts.getOrNull(2)?.toFloatOrNull()?.let { zoom = it }
@@ -46,7 +52,7 @@ internal object ScreenZoom {
     }
 
     fun save(context: Context) {
-        SessionPrefs.setScreenZoom(context, key(),
+        SessionPrefs.setScreenZoom(context, loadedKey ?: key(),
             String.format(Locale.US, "%.5f,%.5f,%.4f,%d,%d", centreX, centreY, zoom, if (sharp) 1 else 0, fps))
     }
 }
@@ -94,6 +100,7 @@ internal class ScreenZoomView(context: Context, private val source: () -> Surfac
     private val tick = object : Runnable {
         override fun run() {
             if (!running) return
+            ScreenZoom.load(context)
             capture()
             postDelayed(this, 1000L / ScreenZoom.fps)
         }

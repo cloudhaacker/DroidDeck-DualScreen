@@ -1,6 +1,5 @@
 package com.droiddeck.launcher.ui
 
-import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.NearMe
 import androidx.compose.material.icons.outlined.Place
@@ -20,12 +19,19 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.activity.setViewTreeOnBackPressedDispatcherOwner
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Tune
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.droiddeck.launcher.input.ControllerPrefs
 import com.droiddeck.launcher.input.DeckPanel
+import com.droiddeck.launcher.input.DualScreen
 import com.droiddeck.launcher.input.KeyboardHost
 import com.droiddeck.launcher.input.PadBridge
+import com.droiddeck.launcher.wayland.WaylandCompositor
 import com.droiddeck.launcher.input.SecondScreenMode
 import com.droiddeck.launcher.SessionActivity
 import com.droiddeck.launcher.session.BottomDesktop
@@ -44,14 +50,17 @@ class SecondScreenPresentation(
     private val onKeyboardClosed: () -> Unit = {},
     private val onMenu: (() -> Unit)? = null,
     private val menu: (@androidx.compose.runtime.Composable () -> Unit)? = null,
-    private val dashboard: (@androidx.compose.runtime.Composable () -> Unit)? = null,
     private val onSwap: (() -> Unit)? = null,
     private val onMenuTouched: () -> Unit = {},
     private val onDeckPanel: (DeckPanel) -> Unit = { SessionPrefs.setDeckPanel(sessionActivity, it) },
+    private val picker: ((SecondScreenMode) -> ScreenPicker?)? = null,
+    private val panel: (SecondScreenMode) -> (@androidx.compose.runtime.Composable () -> Unit)? = { null },
 ) : Presentation(sessionActivity, display) {
+    private val usePanelDimmer = BottomLightOutput.usePanelDimmer(Build.MODEL, DualScreen.builtIn(display))
     private val frame = FrameLayout(context)
     private var menuView: androidx.compose.ui.platform.ComposeView? = null
-    private var dashboardView: androidx.compose.ui.platform.ComposeView? = null
+    private var panelView: androidx.compose.ui.platform.ComposeView? = null
+    private var panelGate: PanelGate? = null
     private var chatView: androidx.compose.ui.platform.ComposeView? = null
     private var chatLost: (() -> Unit)? = null
     var menuShown = false
@@ -72,11 +81,27 @@ class SecondScreenPresentation(
     var controlsView: InputSurfaceView? = null
         private set
     private var created = false
+    private val brightnessOpen = androidx.compose.runtime.mutableStateOf(false)
+    private val brightness = androidx.compose.runtime.mutableIntStateOf(BottomBrightness.MIN)
+    private val brightnessView by lazy {
+        androidx.compose.ui.platform.ComposeView(context).apply {
+            setContent {
+                DroidDeckTheme {
+                    if (!BottomChrome.barShown && currentMode.hasBar) PullTab()
+                    if (brightnessOpen.value) BrightnessDrop(brightness.intValue, ::setBrightness,
+                        onScreenOff = { brightnessOpen.value = false; screenOff() }, onDismiss = { brightnessOpen.value = false })
+                }
+            }
+        }
+    }
 
     init {
         setCancelable(false)
         setCanceledOnTouchOutside(false)
-        setOnDismissListener { closeTerminal() }
+        setOnDismissListener {
+            closePanel()
+            closeTerminal()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -85,6 +110,9 @@ class SecondScreenPresentation(
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         frame.addView(root, FrameLayout.LayoutParams(-1, -1))
+        frame.addView(brightnessView, FrameLayout.LayoutParams(-1, -1))
+        frame.addView(sleepView, FrameLayout.LayoutParams(-1, -1))
+        light(BottomScreenLight.ON)
         setContentView(frame)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             root.setOnApplyWindowInsetsListener { view, insets ->
@@ -99,6 +127,7 @@ class SecondScreenPresentation(
 
     fun requestKeyboard(forField: Boolean = false) {
         if (!showsKeyboard || keyboardHost == null) return
+        wake()
         if (forField) fieldKeyboard = true
         keyboardPending = true
         if (window?.decorView?.hasWindowFocus() == true) showPendingKeyboard()
@@ -132,6 +161,8 @@ class SecondScreenPresentation(
     fun showMode(mode: SecondScreenMode) {
         if (currentMode == mode && isShowing) return
         currentMode = mode
+        brightnessOpen.value = false
+        BottomChrome.reset()
         if (created) renderMode()
     }
 
@@ -141,6 +172,7 @@ class SecondScreenPresentation(
 
     fun showChat(onLost: () -> Unit, content: @androidx.compose.runtime.Composable () -> Unit) {
         if (!showsKeyboard || chatView != null) return
+        wake()
         keyboardHost?.takeIf { it.shown }?.hide()
         keyboardShown.value = false
         keyboardPending = false
@@ -180,6 +212,7 @@ class SecondScreenPresentation(
         menuShown = on
         applyFocusability()
         if (on) {
+            wake()
             keyboardHost?.takeIf { it.shown }?.hide()
             keyboardShown.value = false
             ownComposeViews()
@@ -188,16 +221,18 @@ class SecondScreenPresentation(
                 isFocusableInTouchMode = true
                 defaultFocusHighlightEnabled = false
                 setContent { PresentationWindows(content) }
-                frame.addView(this, FrameLayout.LayoutParams(-1, -1))
+                frame.addView(this, frame.indexOfChild(sleepView), FrameLayout.LayoutParams(-1, -1))
                 menuView = this
             }
             view.visibility = View.VISIBLE
             root.visibility = View.INVISIBLE
+            panelGate?.covered = true
             view.requestFocus()
         } else {
             menuView?.let { frame.removeView(it); it.disposeComposition() }
             menuView = null
             root.visibility = View.VISIBLE
+            panelGate?.covered = false
         }
     }
 
@@ -219,7 +254,7 @@ class SecondScreenPresentation(
 
     fun closeControls() {
         showMenu(false)
-        closeDashboard()
+        closePanel()
         closeTerminal()
         dropChat()
         keyboardHost?.hide()
@@ -229,17 +264,71 @@ class SecondScreenPresentation(
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val ownKeys = currentMode == SecondScreenMode.TERMINAL || currentMode == SecondScreenMode.DASHBOARD ||
+        val ownKeys = currentMode == SecondScreenMode.TERMINAL || currentMode.sessionPanel ||
             currentMode == SecondScreenMode.DESKTOP
-        val back = event.keyCode == KeyEvent.KEYCODE_BACK && currentMode == SecondScreenMode.DASHBOARD
-        val forward = menuShown || !ownKeys || back || PadBridge.isControllerKeyEvent(event)
+        val back = event.keyCode == KeyEvent.KEYCODE_BACK && currentMode.dashboardPanel
+        val pad = PadBridge.isControllerKeyEvent(event)
+        val forward = menuShown || !ownKeys || back || pad
         if (forward && sessionActivity.dispatchKeyEvent(event)) return true
         return super.dispatchKeyEvent(event)
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && screen == BottomScreenLight.ON) waking = false
+        if (screen != BottomScreenLight.ON || waking) {
+            // The touch that wakes the screen is swallowed whole, so its release does not click what is under it.
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> if (screen != BottomScreenLight.ON) { waking = true; wake() }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> waking = false
+            }
+            return true
+        }
         if (menuShown && event.actionMasked == MotionEvent.ACTION_DOWN) onMenuTouched()
         return super.dispatchTouchEvent(event)
+    }
+
+    private val sleepView = View(context).apply {
+        setBackgroundColor(Color.BLACK)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        visibility = View.GONE
+    }
+    private var screen = BottomScreenLight.ON
+    private var waking = false
+
+    fun screenOff() {
+        // A control held by another finger would keep its press, since the screen-off overlay takes the release.
+        controlsView?.releaseInputs()
+        light(BottomScreenLight.OFF)
+    }
+
+    fun wake() {
+        light(BottomScreenLight.ON)
+    }
+
+    private fun light(state: BottomScreenLight) {
+        screen = state
+        val level = when (state) {
+            BottomScreenLight.ON -> BottomBrightness.level(context) ?: state.brightness
+            BottomScreenLight.OFF -> state.brightness
+        }
+        val output = BottomLightOutput.resolve(usePanelDimmer, level, state == BottomScreenLight.OFF)
+        sleepView.alpha = output.overlayOpacity
+        sleepView.visibility = if (output.overlayOpacity > 0f) View.VISIBLE else View.GONE
+        val windowBrightness = output.windowBrightness ?: return
+        val w = window ?: return
+        w.attributes = w.attributes.apply { screenBrightness = windowBrightness }
+    }
+
+    private fun toggleBrightness() {
+        if (!brightnessOpen.value) brightness.intValue = BottomBrightness.initial(context)
+        brightnessOpen.value = !brightnessOpen.value
+    }
+
+    private fun setBrightness(percent: Int) {
+        val value = BottomBrightness.clamp(percent)
+        brightness.intValue = value
+        SessionPrefs.setBottomBrightness(context, value)
+        if (screen == BottomScreenLight.ON) light(BottomScreenLight.ON)
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
@@ -280,6 +369,7 @@ class SecondScreenPresentation(
 
     private fun renderMode() {
         applyFocusability()
+        if (created) wake()
         dropChat()
         fieldKeyboard = false
         keyboardHost?.hide()
@@ -288,7 +378,7 @@ class SecondScreenPresentation(
         keyboardPending = false
         imeSeen = false
         closeTerminal()
-        closeDashboard()
+        closePanel()
         MapFeed.onChange = null
         root.removeAllViews()
         controlsView = null
@@ -296,7 +386,7 @@ class SecondScreenPresentation(
         val requested = currentMode
         val mode = when {
             requested == SecondScreenMode.DECK_CONTROLS && !SessionState.deckPad -> SecondScreenMode.NONE
-            requested == SecondScreenMode.DASHBOARD && dashboard == null -> SecondScreenMode.NONE
+            requested.sessionPanel && panel(requested) == null -> SecondScreenMode.NONE
             requested == SecondScreenMode.DESKTOP && !BottomDesktop.available() -> SecondScreenMode.NONE
             else -> requested
         }
@@ -312,48 +402,113 @@ class SecondScreenPresentation(
                 val layout = panelLayout(mode)
                 val controls = InputSurfaceView(context, pad, layout?.elements.orEmpty(),
                     surfaceStyle = layout?.style ?: com.droiddeck.launcher.input.InputSurfaceStyle())
+                controls.alpha = ControllerPrefs.onScreenOpacity(context) / 100f
                 controlsView = controls
                 root.addView(controls, weightParams())
                 attachKeyboard()
             }
-            SecondScreenMode.DASHBOARD -> renderDashboard()
+            SecondScreenMode.IN_GAME_STATS, SecondScreenMode.DOWNLOADS, SecondScreenMode.SCREENSHOTS,
+            SecondScreenMode.CHAT_VOICE, SecondScreenMode.GUIDES, SecondScreenMode.MIRROR,
+            SecondScreenMode.STEAM_QAM, SecondScreenMode.ART -> renderPanel(mode)
             SecondScreenMode.DESKTOP -> {
                 root.addView(BottomDesktopPanel(context, onClose, onMenu,
-                    (onSteamMenu to onQam).takeIf { SessionState.mode == SessionService.MODE_STEAM }, onSwap), weightParams())
+                    (onSteamMenu to onQam).takeIf { SessionState.mode == SessionService.MODE_STEAM }, onSwap,
+                    picker = picker?.let { pick -> { pick(SecondScreenMode.DESKTOP) } }), weightParams())
             }
-            SecondScreenMode.NONE -> Unit
+            SecondScreenMode.NONE, SecondScreenMode.MENU -> Unit
         }
     }
 
     private fun panelLayout(mode: SecondScreenMode) = com.droiddeck.launcher.input.InputLibraries.read(context)
-        .panelLayout(SessionState.mode == SessionService.MODE_DESKTOP, mode.panel(context))
+        .panelLayout(SessionState.mode == SessionService.MODE_DESKTOP, mode.panel(context), SessionState.inputGame)
 
     private fun bar(mode: SecondScreenMode) {
         val first = barModel(mode) ?: return
-        root.addView(bottomScreenBarView(context) { barModel(mode) ?: first }, LinearLayout.LayoutParams(-1, -2))
-    }
-
-    private fun bar(mode: SecondScreenMode, extras: () -> List<BarExtra>) {
-        root.addView(bottomScreenBarView(context) {
-            sessionBarModel(context.getString(mode.label), onClose, onMenu, onSteamMenu, onQam, extras())
+        root.addView(androidx.compose.ui.platform.ComposeView(context).apply {
+            setContent {
+                DroidDeckTheme {
+                    androidx.compose.animation.AnimatedVisibility(BottomChrome.barShown,
+                        enter = androidx.compose.animation.expandVertically(), exit = androidx.compose.animation.shrinkVertically()) {
+                        BottomScreenBar(barModel(mode) ?: first)
+                    }
+                }
+            }
         }, LinearLayout.LayoutParams(-1, -2))
     }
 
     internal fun barModel(mode: SecondScreenMode): BottomBarModel? {
-        val swap = listOfNotNull(onSwap?.let { BarExtra(context.getString(R.string.swap_screens), icon = R.drawable.ic_bottom_swap, tag = "bottom-swap", onClick = it) })
+        val extras = listOfNotNull(onSwap?.let { BarExtra(context.getString(R.string.swap_screens), icon = R.drawable.ic_bottom_swap, tag = "bottom-swap", onClick = it) }) +
+            BarExtra(context.getString(R.string.bottom_brightness), vector = Icons.Outlined.LightMode, active = brightnessOpen.value,
+                tag = "bottom-brightness-toggle", onClick = ::toggleBrightness) +
+            BarExtra(context.getString(R.string.bottom_bar_hide), vector = Icons.Outlined.ExpandLess, tag = "bottom-bar-hide") {
+                brightnessOpen.value = false
+                BottomChrome.show(false)
+            }
         fun model(extras: List<BarExtra>, tabs: BarTabs? = null) =
-            sessionBarModel(context.getString(mode.label), onClose, onMenu, onSteamMenu, onQam, extras, tabs)
+            sessionBarModel(context.getString(mode.label), onClose, onMenu, onSteamMenu, onQam, extras, tabs, picker?.invoke(mode))
         return when (mode) {
             SecondScreenMode.KEYBOARD_TRACKPAD -> model(listOf(BarExtra(
                 context.getString(if (keyboardShown.value) R.string.second_hide_keyboard else R.string.second_show_keyboard),
-                icon = R.drawable.ic_bottom_keyboard, active = keyboardShown.value, tag = "bottom-keyboard") { showKeyboard() }))
-            SecondScreenMode.DECK_CONTROLS -> model(swap, deckPanelTabs(context, deckPanel.value, ::selectDeckPanel))
-            SecondScreenMode.DASHBOARD, SecondScreenMode.CUSTOM_CONTROLS -> model(swap)
+                icon = R.drawable.ic_bottom_keyboard, active = keyboardShown.value, tag = "bottom-keyboard") { showKeyboard() }) + extras)
+            SecondScreenMode.DECK_CONTROLS -> model(extras, deckPanelTabs(context, deckPanel.value, ::selectDeckPanel))
+            SecondScreenMode.STEAM_QAM -> {
+                val fit = QamFit.current(context)
+                model(listOf(BarExtra(context.getString(R.string.bottom_qam_layout, context.getString(fit.label)), vector = fit.icon,
+                    tag = "bottom-qam-layout") { QamFit.choose(context, fit.next) }) + extras)
+            }
+            SecondScreenMode.MIRROR -> model(listOf(BarExtra(context.getString(R.string.bottom_mirror_options), vector = Icons.Outlined.Tune,
+                active = MirrorOptions.open.value, tag = "bottom-mirror-options-toggle") {
+                brightnessOpen.value = false
+                MirrorOptions.open.value = !MirrorOptions.open.value
+            }) + extras)
+            SecondScreenMode.IN_GAME_STATS, SecondScreenMode.DOWNLOADS, SecondScreenMode.SCREENSHOTS,
+            SecondScreenMode.CHAT_VOICE, SecondScreenMode.CUSTOM_CONTROLS, SecondScreenMode.GUIDES,
+            SecondScreenMode.ART -> model(extras)
             SecondScreenMode.TERMINAL -> model(listOf(BarExtra(context.getString(R.string.drawer_keyboard), icon = R.drawable.ic_bottom_keyboard,
-                tag = "bottom-keyboard") { terminalPanel?.showKeyboard() }))
+                tag = "bottom-keyboard") { terminalPanel?.showKeyboard() }) + extras)
+            SecondScreenMode.GAME_MAP -> model(gameMapExtras() + extras)
+            SecondScreenMode.SCREEN_ZOOM -> model(listOf(
+                BarExtra(context.getString(R.string.second_zoom_pixels), tag = "bottom-zoom-pixels",
+                    label = context.getString(if (ScreenZoom.sharp) R.string.second_zoom_sharp else R.string.second_zoom_smooth)) {
+                    ScreenZoom.sharp = !ScreenZoom.sharp
+                    ScreenZoom.save(context)
+                },
+                BarExtra(context.getString(R.string.second_zoom_fps_detail), tag = "bottom-zoom-fps",
+                    label = context.getString(R.string.second_zoom_fps, ScreenZoom.fps)) {
+                    ScreenZoom.fps = if (ScreenZoom.fps == 30) 60 else 30
+                    ScreenZoom.save(context)
+                },
+            ) + extras)
             else -> null
         }
     }
+
+    private fun gameMapExtras() = listOf(
+        BarExtra(context.getString(R.string.second_map_area), vector = Icons.Outlined.Map, tag = "bottom-map-area") {
+            MapFeed.liveAreaView = true
+            MapFeed.sendCommand("view:area")
+            MapFeed.onChange?.invoke()
+        },
+        BarExtra(context.getString(R.string.second_map_world), vector = Icons.Outlined.Public, tag = "bottom-map-world") {
+            MapFeed.liveAreaView = false
+            MapFeed.sendCommand("view:world")
+            MapFeed.onChange?.invoke()
+        },
+        BarExtra(context.getString(R.string.second_map_live), vector = Icons.Outlined.NearMe, active = MapFeed.liveMap, tag = "bottom-map-live") {
+            val on = !MapFeed.liveMap
+            MapFeed.liveMap = on
+            SessionPrefs.setLiveMap(context, on)
+            MapFeed.liveCommands().forEach { MapFeed.sendCommand(it) }
+            MapFeed.onChange?.invoke()
+        },
+        BarExtra(context.getString(R.string.second_map_icons), vector = Icons.Outlined.Place, active = !MapFeed.iconsHidden, tag = "bottom-map-icons") {
+            val hidden = !MapFeed.iconsHidden
+            MapFeed.iconsHidden = hidden
+            SessionPrefs.setMapIconsHidden(context, hidden)
+            MapFeed.sendCommand(if (hidden) "icons:0" else "icons:1")
+            MapFeed.onChange?.invoke()
+        },
+    )
 
     private fun selectDeckPanel(panel: DeckPanel) {
         if (deckPanel.value == panel) return
@@ -362,26 +517,36 @@ class SecondScreenPresentation(
         refreshControls()
     }
 
-    private fun renderDashboard() {
-        val content = dashboard ?: return
-        bar(SecondScreenMode.DASHBOARD)
-        val view = androidx.compose.ui.platform.ComposeView(context).apply { setContent { PresentationWindows(content) } }
-        dashboardView = view
+    private fun renderPanel(mode: SecondScreenMode) {
+        val content = panel(mode) ?: return
+        bar(mode)
+        val view = androidx.compose.ui.platform.ComposeView(context)
+        panelGate = view.gateComposition(sessionActivity.lifecycle, menuShown)
+        view.setContent { PresentationWindows(content) }
+        panelView = view
         root.addView(view, weightParams())
     }
 
-    private fun closeDashboard() {
-        dashboardView?.disposeComposition()
-        dashboardView = null
+    private fun closePanel() {
+        panelView?.closeGated(panelGate)
+        panelGate = null
+        panelView = null
     }
 
     private fun attachKeyboard() {
-        val host = KeyboardHost(context) { event ->
-            val handled = sessionActivity.dispatchKeyEvent(event)
-            if (fieldKeyboard && event.action == KeyEvent.ACTION_UP &&
-                (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)) root.post { closeFieldKeyboard() }
-            handled
-        }
+        val host = KeyboardHost(
+            context,
+            sendKeyEvent = { event ->
+                val handled = sessionActivity.dispatchImeKeyEvent(event)
+                if (fieldKeyboard && event.action == KeyEvent.ACTION_UP &&
+                    (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)) root.post { closeFieldKeyboard() }
+                handled
+            },
+            sendText = { text ->
+                WaylandCompositor.textInputCommit(text)
+                if (fieldKeyboard && text == "\r") root.post { closeFieldKeyboard() }
+            },
+        )
         host.onImeChanged = { visible -> if (!visible && keyboardShown.value) keyboardClosed() }
         keyboardHost = host
         root.addView(host, ViewGroup.LayoutParams(1, 1))
@@ -395,55 +560,16 @@ class SecondScreenPresentation(
     }
 
     private fun renderGameMap() {
-        bar(SecondScreenMode.GAME_MAP) {
-            listOf(
-                BarExtra(context.getString(R.string.second_map_area), vector = Icons.Outlined.Map, tag = "bottom-map-area") {
-                    MapFeed.liveAreaView = true
-                    MapFeed.sendCommand("view:area")
-                    MapFeed.onChange?.invoke()
-                },
-                BarExtra(context.getString(R.string.second_map_world), vector = Icons.Outlined.Public, tag = "bottom-map-world") {
-                    MapFeed.liveAreaView = false
-                    MapFeed.sendCommand("view:world")
-                    MapFeed.onChange?.invoke()
-                },
-                BarExtra(context.getString(R.string.second_map_live), vector = androidx.compose.material.icons.Icons.Outlined.NearMe, active = MapFeed.liveMap, tag = "bottom-map-live") {
-                    val on = !MapFeed.liveMap
-                    MapFeed.liveMap = on
-                    com.droiddeck.launcher.session.SessionPrefs.setLiveMap(context, on)
-                    MapFeed.liveCommands().forEach { MapFeed.sendCommand(it) }
-                    MapFeed.onChange?.invoke()
-                },
-                BarExtra(context.getString(R.string.second_map_icons), vector = Icons.Outlined.Place, active = !MapFeed.iconsHidden, tag = "bottom-map-icons") {
-                    val hidden = !MapFeed.iconsHidden
-                    MapFeed.iconsHidden = hidden
-                    com.droiddeck.launcher.session.SessionPrefs.setMapIconsHidden(context, hidden)
-                    MapFeed.sendCommand(if (hidden) "icons:0" else "icons:1")
-                    MapFeed.onChange?.invoke()
-                },
-            )
-        }
+        bar(SecondScreenMode.GAME_MAP)
         val view = SessionMapView(context)
         root.addView(view, weightParams())
         MapFeed.onChange = { view.postInvalidate() }
     }
 
     private fun renderScreenZoom() {
+        ScreenZoom.gameKey = sessionActivity::bottomScreenGameKey
         ScreenZoom.load(context)
-        bar(SecondScreenMode.SCREEN_ZOOM) {
-            listOf(
-                BarExtra(context.getString(R.string.second_zoom_pixels), tag = "bottom-zoom-pixels",
-                    label = context.getString(if (ScreenZoom.sharp) R.string.second_zoom_sharp else R.string.second_zoom_smooth)) {
-                    ScreenZoom.sharp = !ScreenZoom.sharp
-                    ScreenZoom.save(context)
-                },
-                BarExtra(context.getString(R.string.second_zoom_fps_detail), tag = "bottom-zoom-fps",
-                    label = context.getString(R.string.second_zoom_fps, ScreenZoom.fps)) {
-                    ScreenZoom.fps = if (ScreenZoom.fps == 30) 60 else 30
-                    ScreenZoom.save(context)
-                },
-            )
-        }
+        bar(SecondScreenMode.SCREEN_ZOOM)
         root.addView(ScreenZoomView(context) { sessionActivity.zoomSource() }, weightParams())
     }
 
@@ -471,3 +597,11 @@ class SecondScreenPresentation(
 private fun PresentationWindows(content: @androidx.compose.runtime.Composable () -> Unit) {
     androidx.compose.runtime.CompositionLocalProvider(LocalPresentationWindow provides true) { content() }
 }
+
+internal enum class BottomScreenLight(val brightness: Float) {
+    ON(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE),
+    OFF(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_OFF),
+}
+
+/** Modes drawn with the bottom bar, which the pull tab can bring back. */
+internal val SecondScreenMode.hasBar: Boolean get() = this != SecondScreenMode.NONE && this != SecondScreenMode.MENU && this != SecondScreenMode.DESKTOP
