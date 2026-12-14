@@ -268,7 +268,9 @@ class SecondScreenPresentation(
             currentMode == SecondScreenMode.DESKTOP
         val back = event.keyCode == KeyEvent.KEYCODE_BACK && currentMode.dashboardPanel
         val pad = PadBridge.isControllerKeyEvent(event)
-        val forward = menuShown || !ownKeys || back || pad
+        val volume = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
+            event.keyCode == KeyEvent.KEYCODE_VOLUME_MUTE
+        val forward = menuShown || !ownKeys || back || pad || volume
         if (forward && sessionActivity.dispatchKeyEvent(event)) return true
         return super.dispatchKeyEvent(event)
     }
