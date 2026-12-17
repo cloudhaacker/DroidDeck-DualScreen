@@ -96,6 +96,16 @@ DroidDeck-DualScreen repo as `HANDOFF.md` (on `dual-screen-map`) and keep it up 
   that region on the top screen. Ours adds live pinch/drag and 30/60 fps. Both kept for now; John to compare on
   DQ3 HD-2D. Possible later: add pinch/drag and fps to Mirror and drop Screen zoom.
 - Game map's picker label is "Game map" (was "Dual screen").
+- First Thor test (2026-12-17, build 4fe9d52): game volume was capped by Android's media (top screen) volume, and
+  Screen zoom showed black. Fixes in ee086e7:
+  - Black zoom: 0.8 can put the game on its own display layer (zero copy), which PixelCopy of the SurfaceView does not
+    see. Mirror calls `holdComposed(true)` while shown; `ScreenZoomView` now does the same via
+    `SessionActivity.holdZoomPicture`. Mirror's choppiness is its 66 ms (15 fps) refresh.
+  - Volume: Android's media volume now scales the game sound (likely upstream's standard, non-MMAP AAudio path). While
+    own volume is active, `OwnVolumeKeys.holdMediaFull` holds Android's media volume at full (was: parked at half only
+    when at an end); the level from before is kept in `mediaVolumeBefore` and put back by `releaseMedia` when
+    `DeviceControlsComponent` stops, unless it was moved since. Untested; if it still caps, ask John for Share logs
+    and look for "client sink" lines (standard mode or not).
 - Debian image recipe: upstream now pulls a pinned digest with retries; the fork's mirror fallback was dropped.
 
 ## The bridge between app and mod (the contract)
@@ -129,7 +139,7 @@ DroidDeck-DualScreen repo as `HANDOFF.md` (on `dual-screen-map`) and keep it up 
 ## Open items for DroidDeck DS (John to set the order)
 1. Upstream 0.8 merge: done on `dual-screen-0.8`, waiting for John's Thor test (live map, Game map/Screen zoom in the
    picker and per-game memory, Mirror vs Screen zoom, volume keys on every panel, Quit tile, Start page). Then
-   fast-forward `dual-screen-map`. Test APK: run 49337455108, built from 4fe9d52 (no new mod DLL needed).
+   fast-forward `dual-screen-map`. Test APK: run 50097194177, built from ee086e7 (no new mod DLL needed).
    Decide about Screen zoom vs Mirror after testing.
 2. README: present the fork as "DroidDeck Dual Screen" in the original creator's writing style, list its features,
    say plainly that John designs and tests and Claude writes the code; DQ8MR only as what prompted the Game map mode
