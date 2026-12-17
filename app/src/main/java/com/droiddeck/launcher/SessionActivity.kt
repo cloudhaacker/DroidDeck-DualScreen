@@ -6801,6 +6801,8 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
         holdComposedOutput(false)
     }
 
+    internal fun holdZoomPicture(hold: Boolean) = holdComposedOutput(hold)
+
     private fun holdComposedOutput(hold: Boolean) {
         val wasHeld = composedHolds > 0
         composedHolds = (composedHolds + if (hold) 1 else -1).coerceAtLeast(0)

@@ -153,6 +153,7 @@ class DeviceControlsComponent(context: Context, root: File, private val activity
             running = false
             handler.removeCallbacks(refresh)
             com.droiddeck.launcher.input.OwnVolumeKeys.listener = null
+            com.droiddeck.launcher.input.OwnVolumeKeys.releaseMedia(context)
             requests.stopWatching()
             try { context.unregisterReceiver(volumeSteps) } catch (e: IllegalArgumentException) { }
             context.contentResolver.unregisterContentObserver(observer)

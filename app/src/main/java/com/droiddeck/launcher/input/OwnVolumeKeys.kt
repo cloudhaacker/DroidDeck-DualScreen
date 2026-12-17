@@ -7,8 +7,9 @@ import android.view.KeyEvent
 import com.droiddeck.launcher.session.SessionPrefs
 
 // On the AYN Thor a volume press past either end of Android's media volume moves the firmware's Bottom Screen
-// volume, which then scales DroidDeck's game audio. While a session runs, DroidDeck keeps its own game volume
-// instead and leaves Android's media volume away from its ends.
+// volume, which then scales DroidDeck's game audio, and since 0.8 Android's media volume can scale it too. While a
+// session runs, DroidDeck takes the keys, keeps its own game volume and holds Android's media volume at full; the
+// level from before the session is put back when it ends.
 object OwnVolumeKeys {
     private const val TAG = "OwnVolumeKeys"
 
@@ -23,12 +24,13 @@ object OwnVolumeKeys {
     fun active(context: Context): Boolean = SessionPrefs.ownVolume(context) && SessionPrefs.ownVolumeDefault
 
     fun ensureLevel(context: Context) {
-        if (level >= 0) return
         val audio = context.getSystemService(AudioManager::class.java)
-        maximum = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val saved = SessionPrefs.gameVolume(context)
-        level = (if (saved >= 0) saved else audio.getStreamVolume(AudioManager.STREAM_MUSIC)).coerceIn(0, maximum)
-        parkMedia(audio)
+        if (level < 0) {
+            maximum = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val saved = SessionPrefs.gameVolume(context)
+            level = (if (saved >= 0) saved else audio.getStreamVolume(AudioManager.STREAM_MUSIC)).coerceIn(0, maximum)
+        }
+        holdMediaFull(context, audio)
     }
 
     // Returns true when the key was taken; onChange gets the new level for the on-screen indicator.
@@ -44,7 +46,7 @@ object OwnVolumeKeys {
             KeyEvent.KEYCODE_VOLUME_MUTE -> { if (event.repeatCount == 0) muted = !muted }
         }
         SessionPrefs.setGameVolume(context, level)
-        parkMedia(audio)
+        holdMediaFull(context, audio)
         Log.i(TAG, "game volume $level/$maximum muted=$muted (key ${KeyEvent.keyCodeToString(code)} repeat=${event.repeatCount}), " +
             "Android media volume ${audio.getStreamVolume(AudioManager.STREAM_MUSIC)}")
         listener?.invoke()
@@ -62,16 +64,34 @@ object OwnVolumeKeys {
         listener?.invoke()
     }
 
-    private fun parkMedia(audio: AudioManager) {
+    private fun holdMediaFull(context: Context, audio: AudioManager) {
         val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         val now = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-        if (max < 2 || (now in 1 until max && !audio.isStreamMute(AudioManager.STREAM_MUSIC))) return
+        val mute = audio.isStreamMute(AudioManager.STREAM_MUSIC)
+        if (max < 1 || (now >= max && !mute)) return
         try {
-            if (audio.isStreamMute(AudioManager.STREAM_MUSIC)) audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
-            audio.setStreamVolume(AudioManager.STREAM_MUSIC, max / 2, 0)
-            Log.i(TAG, "Android media volume was $now/$max, parked at ${max / 2}")
+            if (SessionPrefs.mediaVolumeBefore(context) < 0) SessionPrefs.setMediaVolumeBefore(context, if (mute) 0 else now)
+            if (mute) audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, max, 0)
+            Log.i(TAG, "Android media volume was $now/$max (muted=$mute), held at full for the session")
         } catch (e: Exception) {
-            Log.w(TAG, "Could not park Android media volume", e)
+            Log.w(TAG, "Could not hold Android media volume at full", e)
+        }
+    }
+
+    /** Puts back Android's media volume from before the session, unless it was changed away from full since. */
+    fun releaseMedia(context: Context) {
+        val before = SessionPrefs.mediaVolumeBefore(context)
+        if (before < 0) return
+        SessionPrefs.setMediaVolumeBefore(context, -1)
+        val audio = context.getSystemService(AudioManager::class.java)
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (audio.getStreamVolume(AudioManager.STREAM_MUSIC) != max) return
+        try {
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, before.coerceIn(0, max), 0)
+            Log.i(TAG, "Android media volume put back to $before/$max after the session")
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not put back Android media volume", e)
         }
     }
 }

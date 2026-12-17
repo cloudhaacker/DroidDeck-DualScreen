@@ -377,6 +377,13 @@ object SessionPrefs {
         prefs(context).edit().putInt("gameVolume", level).apply()
     }
 
+    /** Android's media volume from before a session held it at full for DroidDeck's own game volume; -1 when none. */
+    fun mediaVolumeBefore(context: Context): Int = prefs(context).getInt("mediaVolumeBefore", -1)
+
+    fun setMediaVolumeBefore(context: Context, level: Int) {
+        prefs(context).edit().putInt("mediaVolumeBefore", level).commit()
+    }
+
     fun setAndroidTextFieldKeyboard(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean("androidTextFieldKeyboard", on).apply()
     }

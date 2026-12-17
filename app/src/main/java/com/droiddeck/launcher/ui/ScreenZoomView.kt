@@ -57,7 +57,11 @@ internal object ScreenZoom {
     }
 }
 
-internal class ScreenZoomView(context: Context, private val source: () -> SurfaceView?) : View(context) {
+internal class ScreenZoomView(
+    context: Context,
+    private val source: () -> SurfaceView?,
+    private val holdComposed: (Boolean) -> Unit,
+) : View(context) {
     private val density = resources.displayMetrics.density
     private val paint = Paint()
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -87,12 +91,15 @@ internal class ScreenZoomView(context: Context, private val source: () -> Surfac
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         running = true
+        // Since 0.8 the game can sit on its own display layer, which a copy of its surface does not see.
+        holdComposed(true)
         hintUntil = SystemClock.uptimeMillis() + HINT_MS
         post(tick)
     }
 
     override fun onDetachedFromWindow() {
         running = false
+        holdComposed(false)
         removeCallbacks(tick)
         super.onDetachedFromWindow()
     }

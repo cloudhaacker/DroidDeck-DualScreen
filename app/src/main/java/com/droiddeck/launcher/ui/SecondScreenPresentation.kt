@@ -572,7 +572,7 @@ class SecondScreenPresentation(
         ScreenZoom.gameKey = sessionActivity::bottomScreenGameKey
         ScreenZoom.load(context)
         bar(SecondScreenMode.SCREEN_ZOOM)
-        root.addView(ScreenZoomView(context) { sessionActivity.zoomSource() }, weightParams())
+        root.addView(ScreenZoomView(context, { sessionActivity.zoomSource() }, sessionActivity::holdZoomPicture), weightParams())
     }
 
     private fun closeTerminal() {
